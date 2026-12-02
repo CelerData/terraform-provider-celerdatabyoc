@@ -23,6 +23,20 @@ const maintenanceWindowIDSep = ":"
 // The backend rejects windows shorter than this.
 const minMaintenanceWindowMinutes = 120
 
+const maintenanceWindowResourceDescription = "Manages a recurring maintenance window in which CelerData applies pending patches to a cluster. " +
+	"A window can run AMI patches, which replace the cluster's machine image (operating system and packages), " +
+	"StarRocks patches, which upgrade StarRocks to the latest patch version on the cluster's current major.minor line " +
+	"and can include fixes and behavior changes beyond the security fix, or both, as set by `patch_scope`. " +
+	"Patches that no enabled window allows wait until you apply or schedule them in the CelerData Cloud console."
+
+const maintenanceWindowPatchScopeDescription = "Which pending patches this window may run. " +
+	"`AMI_ONLY` (default): AMI patches only, which replace the cluster's machine image (operating system and packages). " +
+	"`STARROCKS_ONLY`: StarRocks patches only, which upgrade StarRocks to the latest patch version on the cluster's current major.minor line " +
+	"and can include fixes and behavior changes beyond the security fix. " +
+	"`AMI_AND_STARROCKS`: both; when both are due, the AMI patch runs first, then the StarRocks patch, as two separate operations. " +
+	"Patches that no enabled window allows wait for a manual apply in the console. " +
+	"Test a StarRocks patch version on a non-production cluster before allowing StarRocks patches on production."
+
 func resourceClusterMaintenanceWindow() *schema.Resource {
 	return &schema.Resource{
 		CreateContext: resourceClusterMaintenanceWindowCreate,
@@ -30,6 +44,7 @@ func resourceClusterMaintenanceWindow() *schema.Resource {
 		UpdateContext: resourceClusterMaintenanceWindowUpdate,
 		DeleteContext: resourceClusterMaintenanceWindowDelete,
 		CustomizeDiff: resourceClusterMaintenanceWindowCustomizeDiff,
+		Description:   maintenanceWindowResourceDescription,
 		Schema: map[string]*schema.Schema{
 			"cluster_id": {
 				Type:         schema.TypeString,
@@ -79,7 +94,14 @@ func resourceClusterMaintenanceWindow() *schema.Resource {
 				Type:        schema.TypeBool,
 				Optional:    true,
 				Default:     true,
-				Description: "Whether the scheduler may use this window.",
+				Description: "Whether the scheduler may run patches in this window. A disabled window is kept but never used.",
+			},
+			"patch_scope": {
+				Type:         schema.TypeString,
+				Optional:     true,
+				Default:      cluster.MaintenanceWindowPatchScopeAmiOnly,
+				ValidateFunc: validation.StringInSlice(cluster.MaintenanceWindowPatchScopes, false),
+				Description:  maintenanceWindowPatchScopeDescription,
 			},
 			"window_id": {
 				Type:        schema.TypeString,
@@ -233,6 +255,7 @@ func buildMaintenanceWindowReq(d *schema.ResourceData) *cluster.UpsertMaintenanc
 		EndTime:    d.Get("end_time").(string),
 		Timezone:   d.Get("timezone").(string),
 		Enabled:    d.Get("enabled").(bool),
+		PatchScope: d.Get("patch_scope").(string),
 	}
 }
 
@@ -283,7 +306,34 @@ func resourceClusterMaintenanceWindowRead(ctx context.Context, d *schema.Resourc
 	d.Set("end_time", w.EndTime)
 	d.Set("timezone", w.Timezone)
 	d.Set("enabled", w.Enabled)
-	return nil
+	d.Set("patch_scope", maintenanceWindowPatchScopeFromAPI(w.PatchScope))
+	return maintenanceWindowPatchScopeWarning(windowID, w.PatchScope)
+}
+
+// maintenanceWindowPatchScopeWarning flags a backend that returned no
+// patch_scope: state then reads AMI_ONLY, but such a backend ignores the
+// field and the window still runs every pending patch.
+func maintenanceWindowPatchScopeWarning(windowID, apiScope string) diag.Diagnostics {
+	if apiScope != "" {
+		return nil
+	}
+	return diag.Diagnostics{{
+		Severity: diag.Warning,
+		Summary:  "Maintenance window patch_scope not reported by CelerData",
+		Detail: fmt.Sprintf("CelerData returned no patch_scope for maintenance window %s, so state shows AMI_ONLY. "+
+			"A backend that does not report patch_scope does not enforce it either: this window may still apply "+
+			"StarRocks patches. Check the window in the CelerData Cloud console.", windowID),
+	}}
+}
+
+// maintenanceWindowPatchScopeFromAPI maps an empty patch_scope (a backend that
+// predates the field) to AMI_ONLY, the backend default and the value existing
+// windows are migrated to, so such state matches the schema default.
+func maintenanceWindowPatchScopeFromAPI(v string) string {
+	if v == "" {
+		return cluster.MaintenanceWindowPatchScopeAmiOnly
+	}
+	return v
 }
 
 func resourceClusterMaintenanceWindowUpdate(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {

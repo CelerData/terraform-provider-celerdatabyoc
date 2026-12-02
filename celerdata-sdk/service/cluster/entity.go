@@ -1358,6 +1358,21 @@ const (
 
 var MaintenanceWindowTypes = []string{MaintenanceWindowTypeWeekly, MaintenanceWindowTypeMonthly}
 
+// Patch scope of a maintenance window: which kinds of pending patch the
+// scheduler may run inside it. The backend treats an empty value as
+// AMI_ONLY on create and as "keep current" on update.
+const (
+	MaintenanceWindowPatchScopeAmiOnly         = "AMI_ONLY"
+	MaintenanceWindowPatchScopeStarRocksOnly   = "STARROCKS_ONLY"
+	MaintenanceWindowPatchScopeAmiAndStarRocks = "AMI_AND_STARROCKS"
+)
+
+var MaintenanceWindowPatchScopes = []string{
+	MaintenanceWindowPatchScopeAmiOnly,
+	MaintenanceWindowPatchScopeStarRocksOnly,
+	MaintenanceWindowPatchScopeAmiAndStarRocks,
+}
+
 type MaintenanceWindow struct {
 	WindowId   string `json:"window_id" mapstructure:"window_id"`
 	ClusterId  string `json:"cluster_id" mapstructure:"cluster_id"`
@@ -1368,6 +1383,7 @@ type MaintenanceWindow struct {
 	EndTime    string `json:"end_time" mapstructure:"end_time"`     // HH:mm
 	Timezone   string `json:"timezone" mapstructure:"timezone"`
 	Enabled    bool   `json:"enabled" mapstructure:"enabled"`
+	PatchScope string `json:"patch_scope" mapstructure:"patch_scope"`
 }
 
 // UpsertMaintenanceWindowReq is the body for both create and update; the
@@ -1380,6 +1396,7 @@ type UpsertMaintenanceWindowReq struct {
 	EndTime    string `json:"end_time"`
 	Timezone   string `json:"timezone"`
 	Enabled    bool   `json:"enabled"`
+	PatchScope string `json:"patch_scope"`
 }
 
 type CreateMaintenanceWindowResp struct {
