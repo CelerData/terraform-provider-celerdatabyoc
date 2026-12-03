@@ -222,6 +222,10 @@ func ValidateAutoScalingPolicyStr(jsonStr string) error {
 	return ValidateAutoScalingPolicy(autoScalingConfig)
 }
 
+// minScalingConditionDurationSeconds is the shortest window an AVERAGE_CPU_UTILIZATION or
+// WAREHOUSE_RESOURCE_UTILIZATION condition may use. It matches the console and the web API.
+const minScalingConditionDurationSeconds = 120
+
 func ValidateAutoScalingPolicy(autoScalingConfig *cluster.WarehouseAutoScalingConfig) error {
 
 	bytes, _ := json.Marshal(autoScalingConfig)
@@ -291,8 +295,8 @@ func ValidateAutoScalingPolicy(autoScalingConfig *cluster.WarehouseAutoScalingCo
 				if ds != 0 {
 					return fmt.Errorf("for condition metric type: %d(`%s`) field `duration_seconds` value should be 0", mt, cluster.MetricToStr[mt])
 				}
-			} else if ds < 180 {
-				return fmt.Errorf("expected %s to be at least (%d), got %d", "policyItem.conditions.duration_seconds", 180, ds)
+			} else if ds < minScalingConditionDurationSeconds {
+				return fmt.Errorf("expected %s to be at least (%d), got %d", "policyItem.conditions.duration_seconds", minScalingConditionDurationSeconds, ds)
 			}
 			floatValue, err := strconv.ParseFloat(val, 64)
 			if err != nil {
