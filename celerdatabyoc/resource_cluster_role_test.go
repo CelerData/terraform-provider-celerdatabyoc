@@ -10,13 +10,19 @@ import (
 	"terraform-provider-celerdatabyoc/celerdata-sdk/service/cluster"
 )
 
+// clusterRoleTestData returns resource data for role etl on the test connection.
+func clusterRoleTestData(t *testing.T, r *schema.Resource) *schema.ResourceData {
+	t.Helper()
+	return schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
+		"database_connection": testConnection(), "role_name": "etl",
+	})
+}
+
 func TestClusterRoleCreateRead(t *testing.T) {
 	api := newFakeDatabaseAPI()
 	api.roleExists = true
 	r := resourceClusterRole()
-	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
-		"database_connection": testConnection(), "role_name": "etl",
-	})
+	d := clusterRoleTestData(t, r)
 
 	requireNoErrorDiags(t, r.CreateContext(context.Background(), d, api))
 	if d.Id() != "c1/etl" {
@@ -41,9 +47,7 @@ func TestClusterRoleCreateRead(t *testing.T) {
 func TestClusterRoleReadMissingRemovesState(t *testing.T) {
 	api := newFakeDatabaseAPI()
 	r := resourceClusterRole()
-	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
-		"database_connection": testConnection(), "role_name": "etl",
-	})
+	d := clusterRoleTestData(t, r)
 	d.SetId("c1/etl")
 
 	requireNoErrorDiags(t, r.ReadContext(context.Background(), d, api))
@@ -56,9 +60,7 @@ func TestClusterRoleReadReleasedClusterRemovesState(t *testing.T) {
 	api := newFakeDatabaseAPI()
 	api.clusterState = ""
 	r := resourceClusterRole()
-	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
-		"database_connection": testConnection(), "role_name": "etl",
-	})
+	d := clusterRoleTestData(t, r)
 	d.SetId("c1/etl")
 
 	requireNoErrorDiags(t, r.ReadContext(context.Background(), d, api))
@@ -86,9 +88,7 @@ func TestReadAuthFailureKeepsState(t *testing.T) {
 	api := newFakeDatabaseAPI()
 	api.err = errors.New("Error 1045 (28000): Access denied for user 'admin'@'%'")
 	r := resourceClusterRole()
-	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
-		"database_connection": testConnection(), "role_name": "etl",
-	})
+	d := clusterRoleTestData(t, r)
 	d.SetId("c1/etl")
 
 	diags := r.ReadContext(context.Background(), d, api)
@@ -105,9 +105,7 @@ func TestReadOtherErrorFails(t *testing.T) {
 	api := newFakeDatabaseAPI()
 	api.err = errors.New("Not Found")
 	r := resourceClusterRole()
-	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
-		"database_connection": testConnection(), "role_name": "etl",
-	})
+	d := clusterRoleTestData(t, r)
 	d.SetId("c1/etl")
 
 	if diags := r.ReadContext(context.Background(), d, api); !diags.HasError() {
@@ -120,11 +118,9 @@ func TestClusterRoleImportParsesID(t *testing.T) {
 	if got := d.Get("role_name").(string); got != "etl/x" {
 		t.Fatalf("role_name = %q, want etl/x", got)
 	}
-	if _, err := resourceClusterRole().Importer.StateContext(context.Background(), func() *schema.ResourceData {
-		bad := resourceClusterRole().TestResourceData()
-		bad.SetId("only-one-part")
-		return bad
-	}(), nil); err == nil {
+	bad := resourceClusterRole().TestResourceData()
+	bad.SetId("only-one-part")
+	if _, err := resourceClusterRole().Importer.StateContext(context.Background(), bad, nil); err == nil {
 		t.Fatal("a malformed id must be rejected")
 	}
 }
