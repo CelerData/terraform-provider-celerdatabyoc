@@ -256,6 +256,9 @@ func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 	}
 	oldRaw, newRaw := d.GetChange("privileges")
 	added, removed := privilegeDiff(setToStrings(oldRaw), setToStrings(newRaw))
+	// On any failure keep the old privileges in state: a revoke that failed must
+	// still be planned next time, and a re-grant is idempotent.
+	d.Partial(true)
 	if len(added) > 0 {
 		if err := api.GrantDatabasePrivileges(ctx, grantReq(conn, g, added)); err != nil {
 			return diag.Errorf("failed to grant %s: %s", strings.Join(added, ", "), err.Error())
@@ -266,6 +269,7 @@ func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 			return diag.Errorf("failed to revoke %s: %s", strings.Join(removed, ", "), err.Error())
 		}
 	}
+	d.Partial(false)
 	return nil
 }
 

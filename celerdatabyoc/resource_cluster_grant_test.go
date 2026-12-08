@@ -2,6 +2,7 @@ package celerdatabyoc
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sort"
 	"testing"
@@ -196,5 +197,31 @@ func TestClusterGrantSchema(t *testing.T) {
 	set := schema.NewSet(privilegeHash, []interface{}{"create_table", "CREATE TABLE"})
 	if set.Len() != 1 {
 		t.Fatalf("privilege spellings must hash equal, set=%v", set.List())
+	}
+}
+
+// A failed revoke must keep the privilege in state, or the next plan would never
+// try to revoke it again while it stays granted.
+func TestClusterGrantFailedRevokeKeepsState(t *testing.T) {
+	r := resourceClusterGrant()
+	d := schema.TestResourceDataRaw(t, r.Schema, grantConfig())
+	d.SetId("c1/role/etl/table//db//false")
+	st := d.State()
+
+	cfg := grantConfig()
+	cfg["privileges"] = []interface{}{"INSERT"}
+	diff, err := r.Diff(context.Background(), st, terraform.NewResourceConfigRaw(cfg), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := newFakeDatabaseAPI()
+	api.err = errors.New("revoke failed")
+	newState, diags := r.Apply(context.Background(), st, diff, api)
+	if !diags.HasError() {
+		t.Fatal("a failed revoke must fail the apply")
+	}
+	got := sorted(setToStrings(r.Data(newState).Get("privileges")))
+	if !reflect.DeepEqual(got, []string{"INSERT", "SELECT"}) {
+		t.Fatalf("state privileges after a failed revoke = %v, want [INSERT SELECT]", got)
 	}
 }
