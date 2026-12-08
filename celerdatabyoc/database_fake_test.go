@@ -1,0 +1,138 @@
+package celerdatabyoc
+
+import (
+	"context"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+
+	"terraform-provider-celerdatabyoc/celerdata-sdk/service/cluster"
+)
+
+// fakeDatabaseAPI answers the database role/grant calls from in-memory state and
+// records every request. The embedded interface panics on anything else.
+type fakeDatabaseAPI struct {
+	cluster.IClusterAPI
+
+	clusterState cluster.ClusterState // empty: the cluster does not exist
+	err          error                // returned by every database call when set
+
+	roleExists      bool
+	roleGrantExists bool
+	privileges      []string
+
+	calls          []string
+	roleReqs       []*cluster.DatabaseRoleReq
+	privilegeReqs  []*cluster.DatabasePrivilegesReq
+	roleGrantReqs  []*cluster.DatabaseRoleGrantReq
+	defaultRoleReq []*cluster.SetDatabaseUserDefaultRolesReq
+}
+
+func newFakeDatabaseAPI() *fakeDatabaseAPI {
+	return &fakeDatabaseAPI{clusterState: cluster.ClusterStateRunning}
+}
+
+func (f *fakeDatabaseAPI) Get(_ context.Context, req *cluster.GetReq) (*cluster.GetResp, error) {
+	f.calls = append(f.calls, "Get")
+	if f.clusterState == "" {
+		return &cluster.GetResp{}, nil
+	}
+	return &cluster.GetResp{Cluster: &cluster.Cluster{ClusterID: req.ClusterID, ClusterName: req.ClusterID, ClusterState: f.clusterState}}, nil
+}
+
+func (f *fakeDatabaseAPI) record(name string) error {
+	f.calls = append(f.calls, name)
+	return f.err
+}
+
+func (f *fakeDatabaseAPI) CreateDatabaseRole(_ context.Context, req *cluster.DatabaseRoleReq) error {
+	f.roleReqs = append(f.roleReqs, req)
+	return f.record("CreateDatabaseRole")
+}
+
+func (f *fakeDatabaseAPI) DropDatabaseRole(_ context.Context, req *cluster.DatabaseRoleReq) error {
+	f.roleReqs = append(f.roleReqs, req)
+	return f.record("DropDatabaseRole")
+}
+
+func (f *fakeDatabaseAPI) CheckDatabaseRole(_ context.Context, req *cluster.DatabaseRoleReq) (*cluster.DatabaseExistResp, error) {
+	f.roleReqs = append(f.roleReqs, req)
+	if err := f.record("CheckDatabaseRole"); err != nil {
+		return nil, err
+	}
+	return &cluster.DatabaseExistResp{Exist: f.roleExists}, nil
+}
+
+func (f *fakeDatabaseAPI) GrantDatabasePrivileges(_ context.Context, req *cluster.DatabasePrivilegesReq) error {
+	f.privilegeReqs = append(f.privilegeReqs, req)
+	return f.record("GrantDatabasePrivileges")
+}
+
+func (f *fakeDatabaseAPI) RevokeDatabasePrivileges(_ context.Context, req *cluster.DatabasePrivilegesReq) error {
+	f.privilegeReqs = append(f.privilegeReqs, req)
+	return f.record("RevokeDatabasePrivileges")
+}
+
+func (f *fakeDatabaseAPI) GetDatabasePrivileges(_ context.Context, req *cluster.DatabasePrivilegesReq) (*cluster.GetDatabasePrivilegesResp, error) {
+	f.privilegeReqs = append(f.privilegeReqs, req)
+	if err := f.record("GetDatabasePrivileges"); err != nil {
+		return nil, err
+	}
+	return &cluster.GetDatabasePrivilegesResp{Privileges: f.privileges}, nil
+}
+
+func (f *fakeDatabaseAPI) GrantDatabaseRole(_ context.Context, req *cluster.DatabaseRoleGrantReq) error {
+	f.roleGrantReqs = append(f.roleGrantReqs, req)
+	return f.record("GrantDatabaseRole")
+}
+
+func (f *fakeDatabaseAPI) RevokeDatabaseRole(_ context.Context, req *cluster.DatabaseRoleGrantReq) error {
+	f.roleGrantReqs = append(f.roleGrantReqs, req)
+	return f.record("RevokeDatabaseRole")
+}
+
+func (f *fakeDatabaseAPI) CheckDatabaseRoleGrant(_ context.Context, req *cluster.DatabaseRoleGrantReq) (*cluster.DatabaseExistResp, error) {
+	f.roleGrantReqs = append(f.roleGrantReqs, req)
+	if err := f.record("CheckDatabaseRoleGrant"); err != nil {
+		return nil, err
+	}
+	return &cluster.DatabaseExistResp{Exist: f.roleGrantExists}, nil
+}
+
+func testConnection() map[string]interface{} {
+	return map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"}
+}
+
+var testLogin = cluster.DatabaseUserInfo{UserName: "admin", Password: "pw"}
+
+func requireNoErrorDiags(t *testing.T, diags diag.Diagnostics) {
+	t.Helper()
+	if diags.HasError() {
+		t.Fatalf("unexpected error diagnostics: %+v", diags)
+	}
+}
+
+func hasWarning(diags diag.Diagnostics) bool {
+	for _, d := range diags {
+		if d.Severity == diag.Warning {
+			return true
+		}
+	}
+	return false
+}
+
+// importState runs the resource's importer for id and returns the imported data.
+func importState(t *testing.T, r *schema.Resource, id string) *schema.ResourceData {
+	t.Helper()
+	d := r.TestResourceData()
+	d.SetId(id)
+	out, err := r.Importer.StateContext(context.Background(), d, nil)
+	if err != nil {
+		t.Fatalf("import %q: %v", id, err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("import %q returned %d states", id, len(out))
+	}
+	return out[0]
+}

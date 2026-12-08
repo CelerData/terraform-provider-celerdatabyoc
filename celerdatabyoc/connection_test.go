@@ -65,7 +65,7 @@ func TestResolveConnection_None(t *testing.T) {
 
 func connectionAttrs(clusterID, password string) map[string]string {
 	return map[string]string{
-		"id":                        "x",
+		"id":                                 "x",
 		"database_connection.%":              "3",
 		"database_connection.cluster_id":     clusterID,
 		"database_connection.login_user":     "admin",
@@ -111,7 +111,7 @@ func TestForceNewOnConnectionCluster_LegacyMigration(t *testing.T) {
 	}
 	diff := diffConnection(t, r, state, map[string]interface{}{
 		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
-		"user_name":  "u", "user_password": "Passw0rd!",
+		"user_name":           "u", "user_password": "Passw0rd!",
 	})
 	if diff != nil && diff.RequiresNew() {
 		t.Fatalf("migrating to connection on the same cluster must not force new, diff=%v", diff)
@@ -133,7 +133,7 @@ func TestClusterUserSchema_ConnectionConflicts(t *testing.T) {
 	}
 	both := terraform.NewResourceConfigRaw(map[string]interface{}{
 		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
-		"login_user": "admin", "user_name": "u", "user_password": "Passw0rd!",
+		"login_user":          "admin", "user_name": "u", "user_password": "Passw0rd!",
 	})
 	if diags := r.Validate(both); !diags.HasError() {
 		t.Fatal("connection together with login_user must be rejected")

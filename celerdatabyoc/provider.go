@@ -78,6 +78,7 @@ func Provider() *schema.Provider {
 			"celerdatabyoc_aws_deployment_credential_policy":        resourceAwsDeploymentCredentialPolicy(),
 			"celerdatabyoc_cluster_endpoints":                       resourceClusterEndpoints(),
 			"celerdatabyoc_cluster_user":                            resourceClusterUser(),
+			"celerdatabyoc_cluster_role":                            resourceClusterRole(),
 			"celerdatabyoc_cluster_domain_ssl_cert":                 resourceClusterSSLCert(),
 			"celerdatabyoc_azure_data_credential":                   azureResourceDataCredential(),
 			"celerdatabyoc_azure_deployment_credential":             azureResourceDeploymentCredential(),
