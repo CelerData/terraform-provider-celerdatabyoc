@@ -134,7 +134,7 @@ func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interfa
 			fmt.Sprintf("no connection is configured for user %s yet; add database_connection to the configuration to refresh it", userName))
 	}
 
-	clusterApi := getApiClient(i)
+	clusterApi := databaseAPI(i)
 	resp, err := clusterApi.Get(ctx, &cluster.GetReq{ClusterID: conn.ClusterID})
 	if err != nil {
 		return genErrorDiag(conn.ClusterID, err)
@@ -182,7 +182,7 @@ func createDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 	if diags != nil {
 		return diags
 	}
-	clusterApi := getApiClient(i)
+	clusterApi := databaseAPI(i)
 	if diags := requireRunningCluster(ctx, clusterApi, conn.ClusterID); diags != nil {
 		return diags
 	}
@@ -272,7 +272,7 @@ func deleteDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 	if diags != nil {
 		return diags
 	}
-	clusterApi := getApiClient(i)
+	clusterApi := databaseAPI(i)
 
 	var diagnostics diag.Diagnostics
 	resp, err := clusterApi.Get(ctx, &cluster.GetReq{ClusterID: conn.ClusterID})
@@ -319,12 +319,14 @@ func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 	if diags != nil {
 		return diags
 	}
-	clusterApi := getApiClient(i)
+	clusterApi := databaseAPI(i)
 	if diags := requireRunningCluster(ctx, clusterApi, conn.ClusterID); diags != nil {
 		return diags
 	}
 
 	userName := data.Get("user_name").(string)
+	// On any failure keep the old values in state so the next plan retries them.
+	data.Partial(true)
 	if data.HasChange("user_password") {
 		_, err := clusterApi.ResetDatabaseUserPassword(ctx, &cluster.ResetDatabaseUserPasswordReq{
 			ClusterId: conn.ClusterID,
@@ -344,6 +346,7 @@ func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 			return diag.FromErr(err)
 		}
 	}
+	data.Partial(false)
 	return diag.Diagnostics{}
 }
 

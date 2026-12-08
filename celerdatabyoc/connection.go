@@ -93,6 +93,7 @@ func forceNewOnConnectionCluster(legacyKey ...string) schema.CustomizeDiffFunc {
 		}
 		oldConn, newConn := d.GetChange(connectionKey)
 		oldID, newID := connectionClusterID(oldConn), connectionClusterID(newConn)
+		newUnknown := !d.NewValueKnown(connectionKey)
 		for _, k := range legacyKey {
 			oldLegacy, newLegacy := d.GetChange(k)
 			if oldID == "" {
@@ -101,9 +102,17 @@ func forceNewOnConnectionCluster(legacyKey ...string) schema.CustomizeDiffFunc {
 			if newID == "" {
 				newID, _ = newLegacy.(string)
 			}
+			newUnknown = newUnknown || !d.NewValueKnown(k)
 		}
-		// Unknown (computed) or absent on either side: nothing to compare.
-		if oldID == "" || newID == "" || oldID == newID {
+		if oldID == "" {
+			// Nothing to compare against, e.g. right after an import.
+			return nil
+		}
+		// A map with any unknown element is unknown as a whole, so a cluster being
+		// replaced (its id unknown at plan time) shows up as no new cluster id at
+		// all. Replace in that case too; an unknown login password is replaced as well,
+		// since the two cannot be told apart.
+		if !newUnknown && newID != "" && oldID == newID {
 			return nil
 		}
 		if d.HasChange(connectionKey) {
@@ -118,12 +127,13 @@ func forceNewOnConnectionCluster(legacyKey ...string) schema.CustomizeDiffFunc {
 	}
 }
 
-// isAuthError reports a StarRocks login failure, e.g. after the login password
-// was rotated outside Terraform.
+// isAuthError reports a StarRocks login failure (MySQL error 1045), e.g. after the
+// login password was rotated outside Terraform. A missing privilege ("Access
+// denied; you need ...") is not a login failure and must surface as an error.
 func isAuthError(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "Access denied") || strings.Contains(msg, "1045")
+	return strings.Contains(msg, "Error 1045") || strings.Contains(msg, "Access denied for user")
 }

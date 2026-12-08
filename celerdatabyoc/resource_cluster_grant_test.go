@@ -85,21 +85,6 @@ func TestClusterGrantReadEmptyRemovesState(t *testing.T) {
 	}
 }
 
-func TestClusterGrantReadAfterImportTakesActual(t *testing.T) {
-	api := newFakeDatabaseAPI()
-	api.privileges = []string{"SELECT", "DELETE"}
-	r := resourceClusterGrant()
-	d := importState(t, r, "c1/role/etl/table//db//false")
-	if err := d.Set("database_connection", testConnection()); err != nil {
-		t.Fatal(err)
-	}
-
-	requireNoErrorDiags(t, r.ReadContext(context.Background(), d, api))
-	if got := sorted(setToStrings(d.Get("privileges"))); !reflect.DeepEqual(got, []string{"DELETE", "SELECT"}) {
-		t.Fatalf("privileges after import = %v", got)
-	}
-}
-
 func TestClusterGrantUpdateGrantsAndRevokes(t *testing.T) {
 	r := resourceClusterGrant()
 	state := &terraform.InstanceState{ID: "c1/role/etl/table//db//false", Attributes: map[string]string{

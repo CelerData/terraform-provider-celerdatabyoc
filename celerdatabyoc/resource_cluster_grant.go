@@ -225,12 +225,7 @@ func readClusterGrant(ctx context.Context, d *schema.ResourceData, meta interfac
 	if err != nil {
 		return readError(d, conn, err)
 	}
-	declared := setToStrings(d.Get("privileges"))
-	current := intersectPrivileges(declared, resp.Privileges)
-	if len(declared) == 0 {
-		// Right after an import nothing is declared yet: take what is granted.
-		current = resp.Privileges
-	}
+	current := intersectPrivileges(setToStrings(d.Get("privileges")), resp.Privileges)
 	if len(current) == 0 {
 		d.SetId("")
 		return nil

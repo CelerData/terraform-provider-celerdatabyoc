@@ -101,7 +101,7 @@ The backend validates the object type and privileges; an unsupported combination
 terraform import celerdatabyoc_cluster_grant.etl_sales <cluster_id>/role/etl_role/table//sales//false
 ```
 
-Names are URL path-escaped in the ID; empty fields stay empty. The import reads the privileges currently granted on that record. Add `database_connection` to the configuration after the import.
+Names are URL path-escaped in the ID; empty fields stay empty. The import records which grant the resource manages, not its privileges: add `database_connection` and `privileges` to the configuration, and the next apply grants the declared privileges (granting one that is already granted changes nothing). Privileges granted on that record but not declared are left alone.
 
 ## Notes
 

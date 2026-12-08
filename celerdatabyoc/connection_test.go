@@ -154,7 +154,79 @@ func TestIsAuthError(t *testing.T) {
 	if !isAuthError(errors.New("Error 1045 (28000): Access denied for user 'admin'")) {
 		t.Fatal("1045 must be an auth error")
 	}
-	if isAuthError(errors.New("cluster not found")) || isAuthError(nil) {
-		t.Fatal("other errors are not auth errors")
+	if !isAuthError(errors.New("Access denied for user 'admin'@'10.0.0.1' (using password: YES)")) {
+		t.Fatal("a rejected login must be an auth error")
+	}
+	for _, err := range []error{
+		errors.New("cluster not found"),
+		errors.New("Access denied; you need (at least one of) the GRANT privilege(s) on SYSTEM for this operation"),
+		errors.New("cluster[c-1045] not found"),
+		nil,
+	} {
+		if isAuthError(err) {
+			t.Fatalf("%v is not an auth error", err)
+		}
+	}
+}
+
+// A cluster being replaced has an unknown id at plan time: the database object
+// must be replaced too, but an unknown login alone must not replace it.
+func TestForceNewOnUnknownCluster(t *testing.T) {
+	// hcl2shim.UnknownVariableValue, which is internal to the SDK.
+	unknown := "74D93920-ED26-11E3-AC10-0800200C9A66"
+
+	r := connectionTestResource()
+	r.CustomizeDiff = forceNewOnConnectionCluster()
+	diff := diffConnection(t, r, connectionAttrs("c1", "pw"), map[string]interface{}{
+		"database_connection": map[string]interface{}{"cluster_id": unknown, "login_user": "admin", "login_password": "pw"},
+	})
+	if diff == nil || !diff.RequiresNew() {
+		t.Fatalf("an unknown cluster_id must force new, diff=%v", diff)
+	}
+	// SDKv2 turns a map with any unknown element into an unknown map, so an unknown
+	// password is indistinguishable from an unknown cluster id and also replaces.
+	diff = diffConnection(t, r, connectionAttrs("c1", "pw"), map[string]interface{}{
+		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": unknown},
+	})
+	if diff == nil || !diff.RequiresNew() {
+		t.Fatalf("an unknown connection must force new, diff=%v", diff)
+	}
+
+	user := resourceClusterUser()
+	state := map[string]string{
+		"id": "x", "cluster_id": "c1", "login_user": "admin", "login_password": "pw",
+		"user_name": "u", "user_password": "Passw0rd!",
+	}
+	diff = diffConnection(t, user, state, map[string]interface{}{
+		"cluster_id": unknown, "login_user": "admin", "login_password": "pw",
+		"user_name": "u", "user_password": "Passw0rd!",
+	})
+	if diff == nil || !diff.RequiresNew() {
+		t.Fatalf("an unknown legacy cluster_id must force new, diff=%v", diff)
+	}
+}
+
+// A failed password change must keep the old password in state, so the next plan
+// tries the change again.
+func TestClusterUserFailedPasswordChangeKeepsState(t *testing.T) {
+	r := resourceClusterUser()
+	cfg := map[string]interface{}{"database_connection": testConnection(), "user_name": "u", "user_password": "OldPassw0rd!"}
+	d := schema.TestResourceDataRaw(t, r.Schema, cfg)
+	d.SetId("x")
+	st := d.State()
+
+	cfg["user_password"] = "NewPassw0rd!"
+	diff, err := r.Diff(context.Background(), st, terraform.NewResourceConfigRaw(cfg), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := newFakeDatabaseAPI()
+	api.err = errors.New("reset failed")
+	newState, diags := r.Apply(context.Background(), st, diff, api)
+	if !diags.HasError() {
+		t.Fatal("a failed password change must fail the apply")
+	}
+	if got := r.Data(newState).Get("user_password").(string); got != "OldPassw0rd!" {
+		t.Fatalf("state user_password after a failed change = %q, want the old one", got)
 	}
 }

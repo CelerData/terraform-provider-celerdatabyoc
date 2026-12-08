@@ -136,3 +136,10 @@ func importState(t *testing.T, r *schema.Resource, id string) *schema.ResourceDa
 	}
 	return out[0]
 }
+
+func (f *fakeDatabaseAPI) ResetDatabaseUserPassword(_ context.Context, _ *cluster.ResetDatabaseUserPasswordReq) (*cluster.ResetDatabaseUserPasswordResp, error) {
+	if err := f.record("ResetDatabaseUserPassword"); err != nil {
+		return nil, err
+	}
+	return &cluster.ResetDatabaseUserPasswordResp{}, nil
+}

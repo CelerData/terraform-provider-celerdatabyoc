@@ -44,6 +44,7 @@ resource "celerdatabyoc_cluster_role" "this" {
 ## Argument Reference
 
 - `database_connection`: (Map of String, Sensitive) How to reach the database: `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can manage roles, for example `admin`). All three keys are required. Changing `cluster_id` forces a new resource; changing the login updates in place.
+  If any value of the map is unknown at plan time (for example the cluster is being replaced), the resource is replaced, because Terraform cannot tell which value changed. Keep `login_password` a known value (for example a variable) to avoid replacements.
 - `role_name`: (String, Forces new resource) The name of the role.
 
 ## Attribute Reference
