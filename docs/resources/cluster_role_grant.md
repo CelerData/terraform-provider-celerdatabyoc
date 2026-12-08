@@ -1,0 +1,65 @@
+---
+page_title: "celerdatabyoc_cluster_role_grant Resource - terraform-provider-celerdatabyoc"
+subcategory: ""
+description: |-
+  Grants a role to a database user or to another role.
+---
+
+# celerdatabyoc_cluster_role_grant
+
+Grants a role to a database user (`GRANT role TO USER`) or to another role (`GRANT role TO ROLE`) in a CelerData cluster. The cluster must be in the **Running** state.
+
+## Example Usage
+
+```terraform
+locals {
+  db_conn = {
+    cluster_id     = celerdatabyoc_elastic_cluster_v2.this.id
+    login_user     = "admin"
+    login_password = var.admin_password
+  }
+}
+
+# GRANT etl_role TO USER etl_user
+resource "celerdatabyoc_cluster_role_grant" "etl_user" {
+  database_connection = local.db_conn
+  role                = celerdatabyoc_cluster_role.etl.role_name
+  user                = celerdatabyoc_cluster_user.etl.user_name
+}
+
+# GRANT etl_role TO ROLE platform_role
+resource "celerdatabyoc_cluster_role_grant" "etl_platform" {
+  database_connection = local.db_conn
+  role                = celerdatabyoc_cluster_role.etl.role_name
+  parent_role         = celerdatabyoc_cluster_role.platform.role_name
+}
+```
+
+## Argument Reference
+
+- `database_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Changing `cluster_id` forces a new resource.
+- `role`: (String, Forces new resource) The role being granted.
+- `user`: (String, Forces new resource) The user that receives the role (host `%`). Exactly one of `user` and `parent_role` is set.
+- `parent_role`: (String, Forces new resource) The role that receives the role. Exactly one of `user` and `parent_role` is set.
+
+## Attribute Reference
+
+- `id`: The ID of this resource, `<cluster_id>/<role>/user/<user>` or `<cluster_id>/<role>/role/<parent_role>`.
+
+## Import
+
+```shell
+terraform import celerdatabyoc_cluster_role_grant.etl_user <cluster_id>/etl_role/user/etl_user
+```
+
+Names are URL path-escaped in the ID. Add `database_connection` to the configuration after the import.
+
+## Notes
+
+- A granted role is not active at login unless it is one of the user's `default_roles` (see [celerdatabyoc_cluster_user](./cluster_user.md)) or the user runs `SET ROLE`.
+- If the role or the grantee is dropped outside Terraform, the next plan recreates the grant (and fails if the role or grantee no longer exists).
+
+## See Also
+
+- [celerdatabyoc_cluster_role](./cluster_role.md)
+- [celerdatabyoc_cluster_user](./cluster_user.md)
