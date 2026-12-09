@@ -28,7 +28,7 @@ func resourceClusterGrant() *schema.Resource {
 		DeleteContext: deleteClusterGrant,
 		CustomizeDiff: forceNewOnConnectionCluster(),
 		Schema: map[string]*schema.Schema{
-			"database_connection": connectionSchema(true),
+			"db_connection": connectionSchema(true),
 			"role": {
 				Description:  "Role that receives the privileges. Exactly one of role and user is set.",
 				Type:         schema.TypeString,

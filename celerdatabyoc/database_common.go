@@ -30,8 +30,8 @@ func readPrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Resour
 		return nil, true, diag.FromErr(err)
 	}
 	if !ok {
-		return nil, true, skipRefresh("not refreshed: no database_connection",
-			fmt.Sprintf("%s has no database_connection in state yet (for example right after an import); add database_connection to the configuration and apply to refresh it", d.Id()))
+		return nil, true, skipRefresh("not refreshed: no db_connection",
+			fmt.Sprintf("%s has no db_connection in state yet (for example right after an import); add db_connection to the configuration and apply to refresh it", d.Id()))
 	}
 	resp, err := api.Get(ctx, &cluster.GetReq{ClusterID: conn.ClusterID})
 	if err != nil {
@@ -53,7 +53,7 @@ func readPrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Resour
 func readError(d *schema.ResourceData, conn *dbConnection, err error) diag.Diagnostics {
 	if isAuthError(err) {
 		return skipRefresh("not refreshed: login rejected",
-			fmt.Sprintf("could not verify %s with the stored login credentials of %s; keeping the current state. If login_password was rotated, apply the new database_connection. Error: %s",
+			fmt.Sprintf("could not verify %s with the stored login credentials of %s; keeping the current state. If login_password was rotated, apply the new db_connection. Error: %s",
 				d.Id(), conn.LoginUser, err.Error()))
 	}
 	return diag.FromErr(err)

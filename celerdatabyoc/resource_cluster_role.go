@@ -21,7 +21,7 @@ func resourceClusterRole() *schema.Resource {
 		DeleteContext: deleteClusterRole,
 		CustomizeDiff: forceNewOnConnectionCluster(),
 		Schema: map[string]*schema.Schema{
-			"database_connection": connectionSchema(true),
+			"db_connection": connectionSchema(true),
 			"role_name": {
 				Description:  "Name of the role.",
 				Type:         schema.TypeString,

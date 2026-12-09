@@ -22,7 +22,7 @@ func resourceClusterRoleGrant() *schema.Resource {
 		DeleteContext: deleteClusterRoleGrant,
 		CustomizeDiff: forceNewOnConnectionCluster(),
 		Schema: map[string]*schema.Schema{
-			"database_connection": connectionSchema(true),
+			"db_connection": connectionSchema(true),
 			"role": {
 				Description:  "The role being granted.",
 				Type:         schema.TypeString,

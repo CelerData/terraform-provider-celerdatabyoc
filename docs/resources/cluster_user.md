@@ -26,7 +26,7 @@ locals {
 }
 
 resource "celerdatabyoc_cluster_user" "etl" {
-  database_connection = local.db_conn
+  db_connection = local.db_conn
   user_name           = "etl_user"
   user_password       = var.etl_password
   default_roles       = [celerdatabyoc_cluster_role.etl.role_name]
@@ -50,15 +50,15 @@ resource "celerdatabyoc_cluster_user" "user_01" {
 
 ## Argument Reference
 
-Set either `database_connection` or all of `cluster_id`, `login_user` and `login_password`.
+Set either `db_connection` or all of `cluster_id`, `login_user` and `login_password`.
 
-- `database_connection`: (Map of String, Sensitive) `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can create users, for example `admin`). Changing `cluster_id` forces a new resource; changing the login updates in place. Moving from the separate arguments to `database_connection` on the same cluster does not recreate the user.
+- `db_connection`: (Map of String, Sensitive) `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can create users, for example `admin`). Changing `cluster_id` forces a new resource; changing the login updates in place. Moving from the separate arguments to `db_connection` on the same cluster does not recreate the user.
 
-- `cluster_id`: (String, Deprecated) The ID of the `celerdatabyoc_elastic_cluster_v2` resource. Changing it forces a new resource. Use `database_connection` instead.
+- `cluster_id`: (String, Deprecated) The ID of the `celerdatabyoc_elastic_cluster_v2` resource. Changing it forces a new resource. Use `db_connection` instead.
 
-- `login_user`: (String, Deprecated) The name of the database user who has permission to create other database users. Use `database_connection` instead.
+- `login_user`: (String, Deprecated) The name of the database user who has permission to create other database users. Use `db_connection` instead.
 
-- `login_password`: (String, Sensitive, Deprecated) The password for the preceding authorized database user. Use `database_connection` instead.
+- `login_password`: (String, Sensitive, Deprecated) The password for the preceding authorized database user. Use `db_connection` instead.
 
 - `user_name`: (String, Forces new resource) The name of the database user to be created.
 

@@ -13,7 +13,7 @@ The cluster must be in the **Running** state when the role is created or destroy
 
 ## Example Usage
 
-Every database resource takes the same `database_connection`, so define it once in a local:
+Every database resource takes the same `db_connection`, so define it once in a local:
 
 ```terraform
 locals {
@@ -25,7 +25,7 @@ locals {
 }
 
 resource "celerdatabyoc_cluster_role" "etl" {
-  database_connection = local.db_conn
+  db_connection = local.db_conn
   role_name           = "etl_role"
 }
 ```
@@ -36,14 +36,14 @@ Several roles with `for_each`:
 resource "celerdatabyoc_cluster_role" "this" {
   for_each = toset(["etl_role", "analyst_role"])
 
-  database_connection = local.db_conn
+  db_connection = local.db_conn
   role_name           = each.key
 }
 ```
 
 ## Argument Reference
 
-- `database_connection`: (Map of String, Sensitive) How to reach the database: `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can manage roles, for example `admin`). All three keys are required. Changing `cluster_id` forces a new resource; changing the login updates in place.
+- `db_connection`: (Map of String, Sensitive) How to reach the database: `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can manage roles, for example `admin`). All three keys are required. Changing `cluster_id` forces a new resource; changing the login updates in place.
   If any value of the map is unknown at plan time (for example the cluster is being replaced), the resource is replaced, because Terraform cannot tell which value changed. Keep `login_password` a known value (for example a variable) to avoid replacements.
 - `role_name`: (String, Forces new resource) The name of the role.
 
@@ -57,7 +57,7 @@ resource "celerdatabyoc_cluster_role" "this" {
 terraform import celerdatabyoc_cluster_role.etl <cluster_id>/etl_role
 ```
 
-Names are URL path-escaped in the ID (for example `/` is `%2F`). After the import, add `database_connection` to the configuration; until it is applied the resource is not refreshed.
+Names are URL path-escaped in the ID (for example `/` is `%2F`). After the import, add `db_connection` to the configuration; until it is applied the resource is not refreshed.
 
 ## Notes
 

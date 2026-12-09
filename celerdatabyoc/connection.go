@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	connectionKey              = "database_connection"
+	connectionKey              = "db_connection"
 	connectionClusterIDKey     = "cluster_id"
 	connectionLoginUserKey     = "login_user"
 	connectionLoginPasswordKey = "login_password"
@@ -59,7 +59,7 @@ func resolveConnection(d *schema.ResourceData) (*dbConnection, bool, error) {
 			values[k] = v
 		}
 		if len(missing) > 0 {
-			return nil, false, fmt.Errorf("database_connection is missing %s", strings.Join(missing, ", "))
+			return nil, false, fmt.Errorf("db_connection is missing %s", strings.Join(missing, ", "))
 		}
 		return &dbConnection{
 			ClusterID:     values[connectionClusterIDKey],

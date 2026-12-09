@@ -12,13 +12,13 @@ import (
 
 func connectionTestResource() *schema.Resource {
 	return &schema.Resource{Schema: map[string]*schema.Schema{
-		"database_connection": connectionSchema(false),
+		"db_connection": connectionSchema(false),
 	}}
 }
 
 func TestResolveConnection_FromMap(t *testing.T) {
 	d := schema.TestResourceDataRaw(t, connectionTestResource().Schema, map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
+		"db_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
 	})
 	conn, ok, err := resolveConnection(d)
 	if err != nil || !ok {
@@ -47,7 +47,7 @@ func TestResolveConnection_LegacyFields(t *testing.T) {
 
 func TestResolveConnection_MissingKey(t *testing.T) {
 	d := schema.TestResourceDataRaw(t, connectionTestResource().Schema, map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin"},
+		"db_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin"},
 	})
 	_, _, err := resolveConnection(d)
 	if err == nil || !strings.Contains(err.Error(), "login_password") {
@@ -65,11 +65,11 @@ func TestResolveConnection_None(t *testing.T) {
 
 func connectionAttrs(clusterID, password string) map[string]string {
 	return map[string]string{
-		"id":                                 "x",
-		"database_connection.%":              "3",
-		"database_connection.cluster_id":     clusterID,
-		"database_connection.login_user":     "admin",
-		"database_connection.login_password": password,
+		"id":                           "x",
+		"db_connection.%":              "3",
+		"db_connection.cluster_id":     clusterID,
+		"db_connection.login_user":     "admin",
+		"db_connection.login_password": password,
 	}
 }
 
@@ -87,14 +87,14 @@ func TestForceNewOnConnectionCluster(t *testing.T) {
 	r.CustomizeDiff = forceNewOnConnectionCluster()
 
 	diff := diffConnection(t, r, connectionAttrs("c1", "old"), map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "new"},
+		"db_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "new"},
 	})
 	if diff == nil || diff.RequiresNew() {
 		t.Fatalf("a password rotation must update in place, diff=%v", diff)
 	}
 
 	diff = diffConnection(t, r, connectionAttrs("c1", "pw"), map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": "c2", "login_user": "admin", "login_password": "pw"},
+		"db_connection": map[string]interface{}{"cluster_id": "c2", "login_user": "admin", "login_password": "pw"},
 	})
 	if diff == nil || !diff.RequiresNew() {
 		t.Fatalf("a new cluster_id must force a new resource, diff=%v", diff)
@@ -110,8 +110,8 @@ func TestForceNewOnConnectionCluster_LegacyMigration(t *testing.T) {
 		"user_name": "u", "user_password": "Passw0rd!",
 	}
 	diff := diffConnection(t, r, state, map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
-		"user_name":           "u", "user_password": "Passw0rd!",
+		"db_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
+		"user_name":     "u", "user_password": "Passw0rd!",
 	})
 	if diff != nil && diff.RequiresNew() {
 		t.Fatalf("migrating to connection on the same cluster must not force new, diff=%v", diff)
@@ -132,8 +132,8 @@ func TestClusterUserSchema_ConnectionConflicts(t *testing.T) {
 		t.Fatalf("InternalValidate: %v", err)
 	}
 	both := terraform.NewResourceConfigRaw(map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
-		"login_user":          "admin", "user_name": "u", "user_password": "Passw0rd!",
+		"db_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": "pw"},
+		"login_user":    "admin", "user_name": "u", "user_password": "Passw0rd!",
 	})
 	if diags := r.Validate(both); !diags.HasError() {
 		t.Fatal("connection together with login_user must be rejected")
@@ -178,7 +178,7 @@ func TestForceNewOnUnknownCluster(t *testing.T) {
 	r := connectionTestResource()
 	r.CustomizeDiff = forceNewOnConnectionCluster()
 	diff := diffConnection(t, r, connectionAttrs("c1", "pw"), map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": unknown, "login_user": "admin", "login_password": "pw"},
+		"db_connection": map[string]interface{}{"cluster_id": unknown, "login_user": "admin", "login_password": "pw"},
 	})
 	if diff == nil || !diff.RequiresNew() {
 		t.Fatalf("an unknown cluster_id must force new, diff=%v", diff)
@@ -186,7 +186,7 @@ func TestForceNewOnUnknownCluster(t *testing.T) {
 	// SDKv2 turns a map with any unknown element into an unknown map, so an unknown
 	// password is indistinguishable from an unknown cluster id and also replaces.
 	diff = diffConnection(t, r, connectionAttrs("c1", "pw"), map[string]interface{}{
-		"database_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": unknown},
+		"db_connection": map[string]interface{}{"cluster_id": "c1", "login_user": "admin", "login_password": unknown},
 	})
 	if diff == nil || !diff.RequiresNew() {
 		t.Fatalf("an unknown connection must force new, diff=%v", diff)
@@ -210,7 +210,7 @@ func TestForceNewOnUnknownCluster(t *testing.T) {
 // tries the change again.
 func TestClusterUserFailedPasswordChangeKeepsState(t *testing.T) {
 	r := resourceClusterUser()
-	cfg := map[string]interface{}{"database_connection": testConnection(), "user_name": "u", "user_password": "OldPassw0rd!"}
+	cfg := map[string]interface{}{"db_connection": testConnection(), "user_name": "u", "user_password": "OldPassw0rd!"}
 	d := schema.TestResourceDataRaw(t, r.Schema, cfg)
 	d.SetId("x")
 	st := d.State()

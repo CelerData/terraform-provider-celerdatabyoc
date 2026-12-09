@@ -35,11 +35,11 @@ func TestIntersectPrivileges(t *testing.T) {
 
 func grantConfig() map[string]interface{} {
 	return map[string]interface{}{
-		"database_connection": testConnection(),
-		"role":                "etl",
-		"object_type":         "table",
-		"database":            "db",
-		"privileges":          []interface{}{"SELECT", "INSERT"},
+		"db_connection": testConnection(),
+		"role":          "etl",
+		"object_type":   "table",
+		"database":      "db",
+		"privileges":    []interface{}{"SELECT", "INSERT"},
 	}
 }
 
@@ -88,15 +88,15 @@ func TestClusterGrantReadEmptyRemovesState(t *testing.T) {
 func TestClusterGrantUpdateGrantsAndRevokes(t *testing.T) {
 	r := resourceClusterGrant()
 	state := &terraform.InstanceState{ID: "c1/role/etl/table//db//false", Attributes: map[string]string{
-		"id":                                 "c1/role/etl/table//db//false",
-		"database_connection.%":              "3",
-		"database_connection.cluster_id":     "c1",
-		"database_connection.login_user":     "admin",
-		"database_connection.login_password": "pw",
-		"role":                               "etl",
-		"object_type":                        "table",
-		"database":                           "db",
-		"with_grant_option":                  "false",
+		"id":                           "c1/role/etl/table//db//false",
+		"db_connection.%":              "3",
+		"db_connection.cluster_id":     "c1",
+		"db_connection.login_user":     "admin",
+		"db_connection.login_password": "pw",
+		"role":                         "etl",
+		"object_type":                  "table",
+		"database":                     "db",
+		"with_grant_option":            "false",
 	}}
 	run := func(old, new []interface{}) *fakeDatabaseAPI {
 		t.Helper()

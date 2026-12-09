@@ -25,7 +25,7 @@ func TestClusterRoleGrantCreateReadDelete(t *testing.T) {
 			api := newFakeDatabaseAPI()
 			api.roleGrantExists = true
 			r := resourceClusterRoleGrant()
-			cfg := map[string]interface{}{"database_connection": testConnection(), "role": "etl"}
+			cfg := map[string]interface{}{"db_connection": testConnection(), "role": "etl"}
 			for k, v := range tc.config {
 				cfg[k] = v
 			}
@@ -60,7 +60,7 @@ func TestClusterRoleGrantReadMissingRemovesState(t *testing.T) {
 	api := newFakeDatabaseAPI()
 	r := resourceClusterRoleGrant()
 	d := schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
-		"database_connection": testConnection(), "role": "etl", "user": "alice",
+		"db_connection": testConnection(), "role": "etl", "user": "alice",
 	})
 	d.SetId("c1/etl/user/alice")
 
@@ -87,7 +87,7 @@ func TestClusterRoleGrantSchema(t *testing.T) {
 		t.Fatalf("InternalValidate: %v", err)
 	}
 	both := terraform.NewResourceConfigRaw(map[string]interface{}{
-		"database_connection": testConnection(), "role": "etl", "user": "alice", "parent_role": "p",
+		"db_connection": testConnection(), "role": "etl", "user": "alice", "parent_role": "p",
 	})
 	if diags := r.Validate(both); !diags.HasError() {
 		t.Fatal("user together with parent_role must be rejected")

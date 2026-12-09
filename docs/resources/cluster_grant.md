@@ -26,7 +26,7 @@ locals {
 
 # GRANT SELECT, INSERT ON ALL TABLES IN DATABASE sales TO ROLE etl_role
 resource "celerdatabyoc_cluster_grant" "etl_sales" {
-  database_connection = local.db_conn
+  db_connection = local.db_conn
   role                = celerdatabyoc_cluster_role.etl.role_name
   object_type         = "table"
   database            = "sales"
@@ -36,7 +36,7 @@ resource "celerdatabyoc_cluster_grant" "etl_sales" {
 
 # GRANT USAGE ON WAREHOUSE default_warehouse TO ROLE etl_role
 resource "celerdatabyoc_cluster_grant" "etl_wh" {
-  database_connection = local.db_conn
+  db_connection = local.db_conn
   role                = celerdatabyoc_cluster_role.etl.role_name
   object_type         = "warehouse"
   object_name         = "default_warehouse"
@@ -45,7 +45,7 @@ resource "celerdatabyoc_cluster_grant" "etl_wh" {
 
 # GRANT CREATE TABLE ON DATABASE sales TO USER etl_user
 resource "celerdatabyoc_cluster_grant" "etl_user_sales" {
-  database_connection = local.db_conn
+  db_connection = local.db_conn
   user                = celerdatabyoc_cluster_user.etl.user_name
   object_type         = "database"
   object_name         = "sales"
@@ -56,7 +56,7 @@ resource "celerdatabyoc_cluster_grant" "etl_user_sales" {
 resource "celerdatabyoc_cluster_grant" "analyst" {
   for_each = toset(["sales", "marketing"])
 
-  database_connection = local.db_conn
+  db_connection = local.db_conn
   role                = celerdatabyoc_cluster_role.analyst.role_name
   object_type         = "table"
   database            = each.key
@@ -66,7 +66,7 @@ resource "celerdatabyoc_cluster_grant" "analyst" {
 
 ## Argument Reference
 
-- `database_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Changing `cluster_id` forces a new resource; changing the login updates in place.
+- `db_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Changing `cluster_id` forces a new resource; changing the login updates in place.
 - `role`: (String, Forces new resource) The role that receives the privileges. Exactly one of `role` and `user` is set.
 - `user`: (String, Forces new resource) The user that receives the privileges (host `%`). Exactly one of `role` and `user` is set.
 - `object_type`: (String, Forces new resource) One of the object types below.
@@ -101,7 +101,7 @@ The backend validates the object type and privileges; an unsupported combination
 terraform import celerdatabyoc_cluster_grant.etl_sales <cluster_id>/role/etl_role/table//sales//false
 ```
 
-Names are URL path-escaped in the ID; empty fields stay empty. The import records which grant the resource manages, not its privileges: add `database_connection` and `privileges` to the configuration, and the next apply grants the declared privileges (granting one that is already granted changes nothing). Privileges granted on that record but not declared are left alone.
+Names are URL path-escaped in the ID; empty fields stay empty. The import records which grant the resource manages, not its privileges: add `db_connection` and `privileges` to the configuration, and the next apply grants the declared privileges (granting one that is already granted changes nothing). Privileges granted on that record but not declared are left alone.
 
 ## Notes
 

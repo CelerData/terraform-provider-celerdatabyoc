@@ -14,7 +14,7 @@ import (
 func clusterRoleTestData(t *testing.T, r *schema.Resource) *schema.ResourceData {
 	t.Helper()
 	return schema.TestResourceDataRaw(t, r.Schema, map[string]interface{}{
-		"database_connection": testConnection(), "role_name": "etl",
+		"db_connection": testConnection(), "role_name": "etl",
 	})
 }
 

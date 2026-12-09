@@ -18,7 +18,7 @@ func resourceClusterUser() *schema.Resource {
 	legacy := []string{"cluster_id", "login_user", "login_password"}
 	connection := connectionSchema(false)
 	connection.ConflictsWith = legacy
-	connection.ExactlyOneOf = []string{"database_connection", "login_user"}
+	connection.ExactlyOneOf = []string{"db_connection", "login_user"}
 	return &schema.Resource{
 		CreateContext: createDatabaseUser,
 		ReadContext:   queryDatabaseUser,
@@ -26,31 +26,31 @@ func resourceClusterUser() *schema.Resource {
 		DeleteContext: deleteDatabaseUser,
 		CustomizeDiff: customdiff.All(forceNewOnConnectionCluster("cluster_id")),
 		Schema: map[string]*schema.Schema{
-			"database_connection": connection,
+			"db_connection": connection,
 			"cluster_id": {
-				Description:   "Deprecated: use database_connection. Changing it forces a new resource.",
+				Description:   "Deprecated: use db_connection. Changing it forces a new resource.",
 				Type:          schema.TypeString,
 				Optional:      true,
 				ValidateFunc:  validation.StringIsNotEmpty,
-				ConflictsWith: []string{"database_connection"},
+				ConflictsWith: []string{"db_connection"},
 				RequiredWith:  []string{"login_user", "login_password"},
 			},
 			"login_user": {
-				Description:   "Deprecated: use database_connection. User who has the authority to create new users",
+				Description:   "Deprecated: use db_connection. User who has the authority to create new users",
 				Type:          schema.TypeString,
 				Optional:      true,
 				ValidateFunc:  validation.StringIsNotEmpty,
-				ConflictsWith: []string{"database_connection"},
+				ConflictsWith: []string{"db_connection"},
 				RequiredWith:  []string{"cluster_id", "login_password"},
-				ExactlyOneOf:  []string{"database_connection", "login_user"},
+				ExactlyOneOf:  []string{"db_connection", "login_user"},
 			},
 			"login_password": {
-				Description:   "Deprecated: use database_connection.",
+				Description:   "Deprecated: use db_connection.",
 				Type:          schema.TypeString,
 				Optional:      true,
 				Sensitive:     true,
 				ValidateFunc:  validation.StringIsNotEmpty,
-				ConflictsWith: []string{"database_connection"},
+				ConflictsWith: []string{"db_connection"},
 				RequiredWith:  []string{"cluster_id", "login_user"},
 			},
 			"user_name": {
@@ -98,7 +98,7 @@ func requireConnection(d *schema.ResourceData) (*dbConnection, diag.Diagnostics)
 		return nil, diag.FromErr(err)
 	}
 	if !ok {
-		return nil, diag.Errorf("database_connection is required: set database_connection (cluster_id, login_user, login_password)")
+		return nil, diag.Errorf("db_connection is required: set db_connection (cluster_id, login_user, login_password)")
 	}
 	return conn, nil
 }
@@ -131,7 +131,7 @@ func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interfa
 	}
 	if !ok {
 		return skipRefresh("database user not refreshed",
-			fmt.Sprintf("no connection is configured for user %s yet; add database_connection to the configuration to refresh it", userName))
+			fmt.Sprintf("no connection is configured for user %s yet; add db_connection to the configuration to refresh it", userName))
 	}
 
 	clusterApi := databaseAPI(i)
@@ -158,7 +158,7 @@ func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interfa
 	if err != nil {
 		if isAuthError(err) {
 			return skipRefresh("database user not refreshed",
-				fmt.Sprintf("login %s was rejected (%s); update database_connection.login_password to refresh user %s", conn.LoginUser, err.Error(), userName))
+				fmt.Sprintf("login %s was rejected (%s); update db_connection.login_password to refresh user %s", conn.LoginUser, err.Error(), userName))
 		}
 		log.Printf("[ERROR] check database user error:%s", err.Error())
 		return diag.Errorf("Failed to query user %s info. errMsg:%s", userName, err.Error())
