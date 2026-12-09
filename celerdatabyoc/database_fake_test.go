@@ -23,6 +23,7 @@ type fakeDatabaseAPI struct {
 	privileges      []string
 	userExists      bool
 	defaultRoles    []string
+	rolesUnknown    bool
 
 	calls          []string
 	roleReqs       []*cluster.DatabaseRoleReq
@@ -155,5 +156,5 @@ func (f *fakeDatabaseAPI) CheckDatabaseUser(_ context.Context, _ *cluster.CheckD
 	if err := f.record("CheckDatabaseUser"); err != nil {
 		return nil, err
 	}
-	return &cluster.CheckDatabaseUserResp{Exist: f.userExists, DefaultRoles: f.defaultRoles}, nil
+	return &cluster.CheckDatabaseUserResp{Exist: f.userExists, DefaultRoles: f.defaultRoles, DefaultRolesKnown: !f.rolesUnknown}, nil
 }

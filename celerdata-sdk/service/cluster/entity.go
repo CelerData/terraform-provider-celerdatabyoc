@@ -449,6 +449,9 @@ type CheckDatabaseUserReq struct {
 type CheckDatabaseUserResp struct {
 	Exist        bool     `json:"exist" mapstructure:"exist"`
 	DefaultRoles []string `json:"default_roles" mapstructure:"default_roles"`
+	// DefaultRolesKnown is false when the backend could not read the default roles,
+	// or is too old to report them.
+	DefaultRolesKnown bool `json:"default_roles_known" mapstructure:"default_roles_known"`
 }
 
 type CreateDatabaseUserReq struct {

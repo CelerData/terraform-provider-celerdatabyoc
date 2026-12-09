@@ -153,3 +153,21 @@ func TestClusterUserDefaultRolesImport(t *testing.T) {
 		t.Fatalf("user_name = %q", got)
 	}
 }
+
+func TestClusterUserDefaultRolesReadUnknownKeepsState(t *testing.T) {
+	api := newFakeDatabaseAPI()
+	api.userExists = true
+	api.rolesUnknown = true
+	r := resourceClusterUserDefaultRoles()
+	d := defaultRolesTestData(t, r, "etl")
+	d.SetId("c1/alice")
+
+	diags := r.ReadContext(context.Background(), d, api)
+	requireNoErrorDiags(t, diags)
+	if !hasWarning(diags) {
+		t.Fatal("unreadable default roles must be reported as a warning")
+	}
+	if got := setToStrings(d.Get("roles")); !reflect.DeepEqual(got, []string{"etl"}) {
+		t.Fatalf("unreadable default roles must keep state, got %v", got)
+	}
+}

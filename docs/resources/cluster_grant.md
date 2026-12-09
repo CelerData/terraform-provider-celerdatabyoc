@@ -145,7 +145,7 @@ Names are URL path-escaped in the ID; empty fields stay empty. The import record
 ## Notes
 
 - **Grant on all objects where you can.** A grant on a single table is lost when the table is dropped and recreated; the next apply grants it again. A grant on all tables in a database survives that.
-- **The object must exist.** Granting on a missing database, table or function fails. Reference the resource that creates it, or use `depends_on`.
+- **The object must exist.** In `default_catalog`, granting on a missing database, table or function fails; reference the resource that creates it, or use `depends_on`. In an external catalog StarRocks does not check the names, so a misspelled database or table is granted without an error: check the names.
 - **Catalogs are separate.** A grant in `hive_catalog` and a grant on a same-named table in `default_catalog` are different records; each resource reads back only its own catalog.
 - **One record, one resource.** Do not manage the same privilege on the same object with two resources that differ only in `with_grant_option`: revoking one revokes both.
 - **No exclusions.** StarRocks cannot exclude one table from a grant on all tables.

@@ -68,6 +68,7 @@ Names are URL path-escaped in the ID. Add `db_connection` and `roles` to the con
 ## Notes
 
 - The resource is authoritative for the user's default roles: a default role set outside Terraform shows up as a change, and the next apply sets the declared roles again.
+- Reading the default roles runs `SHOW CREATE USER`. If the login in `db_connection` is not allowed to, the plan shows a warning and keeps the current state instead of refreshing it.
 - Destroying the resource sets the user's default role to `NONE`. Nothing is done if the user no longer exists.
 
 ## See Also

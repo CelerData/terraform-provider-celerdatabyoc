@@ -2,6 +2,7 @@ package celerdatabyoc
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -85,6 +86,11 @@ func readClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, me
 	if !resp.Exist {
 		d.SetId("")
 		return nil
+	}
+	if !resp.DefaultRolesKnown {
+		return skipRefresh("default roles not refreshed",
+			fmt.Sprintf("could not read the default roles of user %s with login %s (it needs to run SHOW CREATE USER); keeping the current state",
+				d.Get("user_name").(string), conn.LoginUser))
 	}
 	if err := d.Set("roles", resp.DefaultRoles); err != nil {
 		return diag.FromErr(err)
