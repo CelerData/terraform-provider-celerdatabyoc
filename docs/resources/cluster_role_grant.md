@@ -23,15 +23,15 @@ locals {
 # GRANT etl_role TO USER etl_user
 resource "celerdatabyoc_cluster_role_grant" "etl_user" {
   db_connection = local.db_conn
-  role                = celerdatabyoc_cluster_role.etl.role_name
-  user                = celerdatabyoc_cluster_user.etl.user_name
+  role          = celerdatabyoc_cluster_role.etl.role_name
+  user          = celerdatabyoc_cluster_user.etl.user_name
 }
 
 # GRANT etl_role TO ROLE platform_role
 resource "celerdatabyoc_cluster_role_grant" "etl_platform" {
   db_connection = local.db_conn
-  role                = celerdatabyoc_cluster_role.etl.role_name
-  parent_role         = celerdatabyoc_cluster_role.platform.role_name
+  role          = celerdatabyoc_cluster_role.etl.role_name
+  parent_role   = celerdatabyoc_cluster_role.platform.role_name
 }
 ```
 
@@ -56,7 +56,7 @@ Names are URL path-escaped in the ID. Add `db_connection` to the configuration a
 
 ## Notes
 
-- A granted role is not active at login unless it is one of the user's `default_roles` (see [celerdatabyoc_cluster_user](./cluster_user.md)) or the user runs `SET ROLE`.
+- A granted role is not active at login unless it is one of the user's default roles (see [celerdatabyoc_cluster_user_default_roles](./cluster_user_default_roles.md)) or the user runs `SET ROLE`.
 - If the role or the grantee is dropped outside Terraform, the next plan recreates the grant (and fails if the role or grantee no longer exists).
 
 ## See Also

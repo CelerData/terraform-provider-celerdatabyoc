@@ -27,12 +27,8 @@ locals {
 
 resource "celerdatabyoc_cluster_user" "etl" {
   db_connection = local.db_conn
-  user_name           = "etl_user"
-  user_password       = var.etl_password
-  default_roles       = [celerdatabyoc_cluster_role.etl.role_name]
-
-  # The default roles must be granted to the user first.
-  depends_on = [celerdatabyoc_cluster_role_grant.etl_user]
+  user_name     = "etl_user"
+  user_password = var.etl_password
 }
 ```
 
@@ -64,8 +60,6 @@ Set either `db_connection` or all of `cluster_id`, `login_user` and `login_passw
 
 - `user_password`: (String, Sensitive) The password of the preceding database user to be created.
 
-- `default_roles`: (Set of String) Roles activated when the user logs in (`SET DEFAULT ROLE`). The roles must already be granted to the user, so reference a [celerdatabyoc_cluster_role_grant](./cluster_role_grant.md) or use `depends_on`. Setting it to `[]` or removing it from the configuration both set the default role to `NONE`.
-
 ## Attribute Reference
 
 This resource exports the following attribute:
@@ -81,6 +75,7 @@ This resource exports the following attribute:
 
 - [celerdatabyoc_cluster_role](./cluster_role.md)
 - [celerdatabyoc_cluster_role_grant](./cluster_role_grant.md)
+- [celerdatabyoc_cluster_user_default_roles](./cluster_user_default_roles.md): roles activated when the user logs in
 - [celerdatabyoc_cluster_grant](./cluster_grant.md)
 
 - [celerdatabyoc_elastic_cluster_v2](../resources/elastic_cluster_v2.md)

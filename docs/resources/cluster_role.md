@@ -26,7 +26,7 @@ locals {
 
 resource "celerdatabyoc_cluster_role" "etl" {
   db_connection = local.db_conn
-  role_name           = "etl_role"
+  role_name     = "etl_role"
 }
 ```
 
@@ -37,7 +37,7 @@ resource "celerdatabyoc_cluster_role" "this" {
   for_each = toset(["etl_role", "analyst_role"])
 
   db_connection = local.db_conn
-  role_name           = each.key
+  role_name     = each.key
 }
 ```
 

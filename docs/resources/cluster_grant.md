@@ -27,9 +27,9 @@ locals {
 # GRANT SELECT, INSERT ON ALL TABLES IN DATABASE sales TO ROLE etl_role
 resource "celerdatabyoc_cluster_grant" "etl_sales" {
   db_connection = local.db_conn
-  role                = celerdatabyoc_cluster_role.etl.role_name
-  object_type         = "table"
-  database            = "sales"
+  role          = celerdatabyoc_cluster_role.etl.role_name
+  object_type   = "table"
+  database      = "sales"
   # No object_name: all tables in the database, including tables created later.
   privileges = ["SELECT", "INSERT"]
 }
@@ -37,19 +37,48 @@ resource "celerdatabyoc_cluster_grant" "etl_sales" {
 # GRANT USAGE ON WAREHOUSE default_warehouse TO ROLE etl_role
 resource "celerdatabyoc_cluster_grant" "etl_wh" {
   db_connection = local.db_conn
-  role                = celerdatabyoc_cluster_role.etl.role_name
-  object_type         = "warehouse"
-  object_name         = "default_warehouse"
-  privileges          = ["USAGE"]
+  role          = celerdatabyoc_cluster_role.etl.role_name
+  object_type   = "warehouse"
+  object_name   = "default_warehouse"
+  privileges    = ["USAGE"]
 }
 
 # GRANT CREATE TABLE ON DATABASE sales TO USER etl_user
 resource "celerdatabyoc_cluster_grant" "etl_user_sales" {
   db_connection = local.db_conn
-  user                = celerdatabyoc_cluster_user.etl.user_name
-  object_type         = "database"
-  object_name         = "sales"
-  privileges          = ["CREATE TABLE"]
+  user          = celerdatabyoc_cluster_user.etl.user_name
+  object_type   = "database"
+  object_name   = "sales"
+  privileges    = ["CREATE TABLE"]
+}
+
+# SET CATALOG hive_catalog; GRANT SELECT ON TABLE sampledb.elb_logs TO ROLE analyst_role
+resource "celerdatabyoc_cluster_grant" "analyst_hive_logs" {
+  db_connection = local.db_conn
+  role          = celerdatabyoc_cluster_role.analyst.role_name
+  object_type   = "table"
+  catalog       = "hive_catalog"
+  database      = "sampledb"
+  object_name   = "elb_logs"
+  privileges    = ["SELECT"]
+}
+
+# GRANT USAGE ON FUNCTION sales.mask_email(VARCHAR) TO ROLE analyst_role
+resource "celerdatabyoc_cluster_grant" "analyst_mask_email" {
+  db_connection = local.db_conn
+  role          = celerdatabyoc_cluster_role.analyst.role_name
+  object_type   = "function"
+  database      = "sales"
+  object_name   = "mask_email(VARCHAR)"
+  privileges    = ["USAGE"]
+}
+
+# GRANT USAGE ON ALL GLOBAL FUNCTIONS TO ROLE analyst_role
+resource "celerdatabyoc_cluster_grant" "analyst_global_functions" {
+  db_connection = local.db_conn
+  role          = celerdatabyoc_cluster_role.analyst.role_name
+  object_type   = "global_function"
+  privileges    = ["USAGE"]
 }
 
 # GRANT SELECT ON ALL TABLES IN DATABASE <db> TO ROLE analyst_role, for several databases
@@ -57,10 +86,10 @@ resource "celerdatabyoc_cluster_grant" "analyst" {
   for_each = toset(["sales", "marketing"])
 
   db_connection = local.db_conn
-  role                = celerdatabyoc_cluster_role.analyst.role_name
-  object_type         = "table"
-  database            = each.key
-  privileges          = ["SELECT"]
+  role          = celerdatabyoc_cluster_role.analyst.role_name
+  object_type   = "table"
+  database      = each.key
+  privileges    = ["SELECT"]
 }
 ```
 
@@ -70,9 +99,9 @@ resource "celerdatabyoc_cluster_grant" "analyst" {
 - `role`: (String, Forces new resource) The role that receives the privileges. Exactly one of `role` and `user` is set.
 - `user`: (String, Forces new resource) The user that receives the privileges (host `%`). Exactly one of `role` and `user` is set.
 - `object_type`: (String, Forces new resource) One of the object types below.
-- `database`: (String, Forces new resource) The database of a `table`, `view` or `materialized_view`. Required for those types, empty for the others.
-- `object_name`: (String, Forces new resource) The object. Leave it empty to grant on all objects of the type, including objects created later (`ON ALL TABLES IN DATABASE <database>`, `ON ALL DATABASES`, ...). For `object_type = "database"` it is the database name. Must be empty for `system`.
-- `catalog`: (String, Forces new resource) Reserved. Databases, tables, views and materialized views are supported in `default_catalog` only; leave it empty.
+- `database`: (String, Forces new resource) The database of a `table`, `view`, `materialized_view` or `function`. Required for those types, empty for the others.
+- `object_name`: (String, Forces new resource) The object. Leave it empty to grant on all objects of the type, including objects created later (`ON ALL TABLES IN DATABASE <database>`, `ON ALL DATABASES`, ...). For `object_type = "database"` it is the database name; for `function` and `global_function` it is the function signature (see below). Must be empty for `system`.
+- `catalog`: (String, Forces new resource) The catalog of a `database` or `table` grant. Leave it empty for `default_catalog`; set it to an external catalog name to grant on databases and tables in that catalog. Views, materialized views and functions are supported in `default_catalog` only. Must be empty for the other types.
 - `privileges`: (Set of String) The privileges to grant. Case-insensitive, and an underscore may replace a space (`CREATE_TABLE` is `CREATE TABLE`). `ALL` is not supported; list the privileges.
 - `with_grant_option`: (Boolean, Forces new resource) Grant `WITH GRANT OPTION`. Defaults to `false`.
 
@@ -86,9 +115,19 @@ resource "celerdatabyoc_cluster_grant" "analyst" {
 | `table` | table name, or empty for all tables in `database` | `ALTER`, `DROP`, `SELECT`, `INSERT`, `UPDATE`, `EXPORT`, `DELETE`, `REFRESH` |
 | `view` | view name, or empty for all views in `database` | `SELECT`, `EXPORT`, `ALTER`, `DROP` |
 | `materialized_view` | materialized view name, or empty for all in `database` | `SELECT`, `EXPORT`, `ALTER`, `REFRESH`, `DROP` |
+| `function` | function signature, or empty for all functions in `database` | `USAGE`, `DROP` |
+| `global_function` | function signature, or empty for all global functions | `USAGE`, `DROP` |
 | `warehouse` | warehouse name, or empty for all warehouses | `USAGE` |
 
 The backend validates the object type and privileges; an unsupported combination fails the apply with the list of supported values.
+
+### Function signatures
+
+A function is named with its argument types, as in `CREATE FUNCTION`: `mask_email(VARCHAR)`, `to_cents(DECIMAL64(10, 2), INT)`, `now_utc()`.
+
+- Write each type the way the function was created. Type names are case-insensitive; `STRING` is `VARCHAR` and `INTEGER` is `INT`.
+- Write decimals with their width: `DECIMAL32`, `DECIMAL64`, `DECIMAL128` or `DECIMAL256`. Plain `DECIMAL` is rejected, because the width it resolves to depends on the cluster configuration.
+- Functions with variable arguments (`...`) and functions taking `ARRAY`, `MAP` or `STRUCT` are not supported yet; grant on all functions in the database instead.
 
 ## Attribute Reference
 
@@ -106,7 +145,8 @@ Names are URL path-escaped in the ID; empty fields stay empty. The import record
 ## Notes
 
 - **Grant on all objects where you can.** A grant on a single table is lost when the table is dropped and recreated; the next apply grants it again. A grant on all tables in a database survives that.
-- **The object must exist.** Granting on a missing database or table fails. Reference the resource that creates it, or use `depends_on`.
+- **The object must exist.** Granting on a missing database, table or function fails. Reference the resource that creates it, or use `depends_on`.
+- **Catalogs are separate.** A grant in `hive_catalog` and a grant on a same-named table in `default_catalog` are different records; each resource reads back only its own catalog.
 - **One record, one resource.** Do not manage the same privilege on the same object with two resources that differ only in `with_grant_option`: revoking one revokes both.
 - **No exclusions.** StarRocks cannot exclude one table from a grant on all tables.
 - If the grantee is dropped outside Terraform, the grant leaves the state; the next apply grants it again, which fails while the grantee does not exist. Destroying it in that state does nothing.
@@ -117,3 +157,4 @@ Names are URL path-escaped in the ID; empty fields stay empty. The import record
 - [celerdatabyoc_cluster_role](./cluster_role.md)
 - [celerdatabyoc_cluster_role_grant](./cluster_role_grant.md)
 - [celerdatabyoc_cluster_user](./cluster_user.md)
+- [celerdatabyoc_cluster_user_default_roles](./cluster_user_default_roles.md)
