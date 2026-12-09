@@ -66,12 +66,6 @@ func resourceClusterUser() *schema.Resource {
 				Sensitive:        true,
 				ValidateDiagFunc: common.ValidatePassword(),
 			},
-			"default_roles": {
-				Description: "Roles activated when the user logs in. The roles must already be granted to the user (celerdatabyoc_cluster_role_grant). Removing it or setting it to [] sets the default role to NONE.",
-				Type:        schema.TypeSet,
-				Optional:    true,
-				Elem:        &schema.Schema{Type: schema.TypeString, ValidateFunc: validation.StringIsNotEmpty},
-			},
 		},
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
@@ -169,11 +163,6 @@ func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interfa
 		return diag.Diagnostics{}
 	}
 	data.SetId(genDatabaseUserId(conn.ClusterID, userName))
-	if _, ok := data.GetOk("default_roles"); ok {
-		if err := data.Set("default_roles", checkDatabaseUserResp.DefaultRoles); err != nil {
-			return diag.FromErr(err)
-		}
-	}
 	return diag.Diagnostics{}
 }
 
@@ -201,26 +190,7 @@ func createDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 		return diag.Errorf("Failed to create database user %s errMsg:%s", userName, err.Error())
 	}
 	data.SetId(genDatabaseUserId(conn.ClusterID, userName))
-
-	if roles := setToStrings(data.Get("default_roles")); len(roles) > 0 {
-		if err := setDefaultRoles(ctx, clusterApi, conn, userName, roles); err != nil {
-			return diag.FromErr(err)
-		}
-	}
 	return diag.Diagnostics{}
-}
-
-func setDefaultRoles(ctx context.Context, clusterApi cluster.IClusterAPI, conn *dbConnection, userName string, roles []string) error {
-	err := clusterApi.SetDatabaseUserDefaultRoles(ctx, &cluster.SetDatabaseUserDefaultRolesReq{
-		ClusterId:     conn.ClusterID,
-		LoginUserInfo: conn.loginInfo(),
-		UserName:      userName,
-		Roles:         roles,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to set default roles of user %s: %w", userName, err)
-	}
-	return nil
 }
 
 func checkClusterIsRunning(clusterInfo *cluster.Cluster, diagnostics diag.Diagnostics, needRunning bool) (diag.Diagnostics, bool) {
@@ -312,7 +282,7 @@ func deleteDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 
 func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
 	// A new login alone (password rotation, moving to connection) needs no call.
-	if !data.HasChanges("user_password", "default_roles") {
+	if !data.HasChange("user_password") {
 		return diag.Diagnostics{}
 	}
 	conn, diags := requireConnection(data)
@@ -325,26 +295,19 @@ func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 	}
 
 	userName := data.Get("user_name").(string)
-	// On any failure keep the old values in state so the next plan retries them.
+	// On failure keep the old password in state so the next plan retries it.
 	data.Partial(true)
-	if data.HasChange("user_password") {
-		_, err := clusterApi.ResetDatabaseUserPassword(ctx, &cluster.ResetDatabaseUserPasswordReq{
-			ClusterId: conn.ClusterID,
-			UserInfo: cluster.DatabaseUserInfo{
-				UserName: userName,
-				Password: data.Get("user_password").(string),
-			},
-			LoginUserInfo: conn.loginInfo(),
-		})
-		if err != nil {
-			log.Printf("[ERROR] Failed to change user %s's password, errMsg:%s", userName, err.Error())
-			return diag.Errorf("Failed to change %s's password. errMsg:%s", userName, err.Error())
-		}
-	}
-	if data.HasChange("default_roles") {
-		if err := setDefaultRoles(ctx, clusterApi, conn, userName, setToStrings(data.Get("default_roles"))); err != nil {
-			return diag.FromErr(err)
-		}
+	_, err := clusterApi.ResetDatabaseUserPassword(ctx, &cluster.ResetDatabaseUserPasswordReq{
+		ClusterId: conn.ClusterID,
+		UserInfo: cluster.DatabaseUserInfo{
+			UserName: userName,
+			Password: data.Get("user_password").(string),
+		},
+		LoginUserInfo: conn.loginInfo(),
+	})
+	if err != nil {
+		log.Printf("[ERROR] Failed to change user %s's password, errMsg:%s", userName, err.Error())
+		return diag.Errorf("Failed to change %s's password. errMsg:%s", userName, err.Error())
 	}
 	data.Partial(false)
 	return diag.Diagnostics{}

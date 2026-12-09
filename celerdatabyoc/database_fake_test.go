@@ -21,6 +21,8 @@ type fakeDatabaseAPI struct {
 	roleExists      bool
 	roleGrantExists bool
 	privileges      []string
+	userExists      bool
+	defaultRoles    []string
 
 	calls          []string
 	roleReqs       []*cluster.DatabaseRoleReq
@@ -142,4 +144,16 @@ func (f *fakeDatabaseAPI) ResetDatabaseUserPassword(_ context.Context, _ *cluste
 		return nil, err
 	}
 	return &cluster.ResetDatabaseUserPasswordResp{}, nil
+}
+
+func (f *fakeDatabaseAPI) SetDatabaseUserDefaultRoles(_ context.Context, req *cluster.SetDatabaseUserDefaultRolesReq) error {
+	f.defaultRoleReq = append(f.defaultRoleReq, req)
+	return f.record("SetDatabaseUserDefaultRoles")
+}
+
+func (f *fakeDatabaseAPI) CheckDatabaseUser(_ context.Context, _ *cluster.CheckDatabaseUserReq) (*cluster.CheckDatabaseUserResp, error) {
+	if err := f.record("CheckDatabaseUser"); err != nil {
+		return nil, err
+	}
+	return &cluster.CheckDatabaseUserResp{Exist: f.userExists, DefaultRoles: f.defaultRoles}, nil
 }

@@ -79,6 +79,7 @@ func Provider() *schema.Provider {
 			"celerdatabyoc_cluster_endpoints":                       resourceClusterEndpoints(),
 			"celerdatabyoc_cluster_user":                            resourceClusterUser(),
 			"celerdatabyoc_cluster_role":                            resourceClusterRole(),
+			"celerdatabyoc_cluster_user_default_roles":              resourceClusterUserDefaultRoles(),
 			"celerdatabyoc_cluster_grant":                           resourceClusterGrant(),
 			"celerdatabyoc_cluster_role_grant":                      resourceClusterRoleGrant(),
 			"celerdatabyoc_cluster_domain_ssl_cert":                 resourceClusterSSLCert(),
