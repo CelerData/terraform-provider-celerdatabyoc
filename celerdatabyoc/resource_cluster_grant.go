@@ -26,7 +26,6 @@ func resourceClusterGrant() *schema.Resource {
 		ReadContext:   readClusterGrant,
 		UpdateContext: updateClusterGrant,
 		DeleteContext: deleteClusterGrant,
-		CustomizeDiff: forceNewOnConnectionCluster(),
 		Schema: map[string]*schema.Schema{
 			"db_connection": connectionSchema(true),
 			"role": {
@@ -237,23 +236,39 @@ func readClusterGrant(ctx context.Context, d *schema.ResourceData, meta interfac
 }
 
 func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
-	if !d.HasChange("privileges") {
-		return nil
-	}
 	api := databaseAPI(meta)
-	conn, diags := writePrecheck(ctx, api, d)
-	if diags != nil {
-		return diags
-	}
 	g, err := grantIdentityFromData(d)
 	if err != nil {
 		return diag.FromErr(err)
 	}
 	oldRaw, newRaw := d.GetChange("privileges")
-	added, removed := privilegeDiff(setToStrings(oldRaw), setToStrings(newRaw))
-	// On any failure keep the old privileges in state: a revoke that failed must
-	// still be planned next time, and a re-grant is idempotent.
+	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
+		what: "privileges of grant " + d.Id(),
+		create: func(conn *dbConnection) error {
+			return api.GrantDatabasePrivileges(ctx, grantReq(conn, g, setToStrings(newRaw)))
+		},
+		// Revokes only what is still granted, see deleteClusterGrant.
+		remove: func(conn *dbConnection) error {
+			return api.RevokeDatabasePrivileges(ctx, grantReq(conn, g, setToStrings(oldRaw)))
+		},
+	})
+	if moved {
+		if !diags.HasError() {
+			d.SetId(g.id())
+		}
+		return diags
+	}
+	if !d.HasChange("privileges") {
+		return nil
+	}
+	// On any failure, including the checks, keep the old privileges in state: a
+	// revoke that failed must still be planned next time, and a re-grant is idempotent.
 	d.Partial(true)
+	conn, diags := writePrecheck(ctx, api, d)
+	if diags != nil {
+		return diags
+	}
+	added, removed := privilegeDiff(setToStrings(oldRaw), setToStrings(newRaw))
 	if len(added) > 0 {
 		if err := api.GrantDatabasePrivileges(ctx, grantReq(conn, g, added)); err != nil {
 			return diag.Errorf("failed to grant %s: %s", strings.Join(added, ", "), err.Error())

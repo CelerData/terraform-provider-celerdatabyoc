@@ -1,6 +1,7 @@
 package celerdatabyoc
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"testing"
@@ -94,7 +95,7 @@ func TestAwsNetworkSubnetIDBackfillIsDiffStable(t *testing.T) {
 			"subnet_ids":               []interface{}{"subnet-a", "subnet-b", "subnet-c"},
 		})
 
-		diff, err := res.Diff(nil, priorState, cfg, nil)
+		diff, err := res.Diff(context.Background(), priorState, cfg, nil)
 		if err != nil {
 			t.Fatalf("diff error: %v", err)
 		}
@@ -122,7 +123,7 @@ func TestAwsNetworkSubnetIDBackfillIsDiffStable(t *testing.T) {
 			"subnet_id":                "subnet-new",
 		})
 
-		diff, err := res.Diff(nil, priorState, cfg, nil)
+		diff, err := res.Diff(context.Background(), priorState, cfg, nil)
 		if err != nil {
 			t.Fatalf("diff error: %v", err)
 		}
@@ -159,7 +160,7 @@ func TestAwsNetworkSubnetIDPinning(t *testing.T) {
 		}
 		cfg := terraform.NewResourceConfigRaw(attrs)
 
-		if _, err := res.Diff(nil, emptyState, cfg, nil); err != nil {
+		if _, err := res.Diff(context.Background(), emptyState, cfg, nil); err != nil {
 			t.Fatalf("expected subnet_id pinned to a subnet_ids member to be accepted, got: %v", err)
 		}
 	})
@@ -174,7 +175,7 @@ func TestAwsNetworkSubnetIDPinning(t *testing.T) {
 		}
 		cfg := terraform.NewResourceConfigRaw(attrs)
 
-		if _, err := res.Diff(nil, emptyState, cfg, nil); err == nil {
+		if _, err := res.Diff(context.Background(), emptyState, cfg, nil); err == nil {
 			t.Fatalf("expected subnet_id not in subnet_ids to be rejected")
 		}
 	})
@@ -188,7 +189,7 @@ func TestAwsNetworkSubnetIDPinning(t *testing.T) {
 		}
 		cfg := terraform.NewResourceConfigRaw(attrs)
 
-		if _, err := res.Diff(nil, emptyState, cfg, nil); err != nil {
+		if _, err := res.Diff(context.Background(), emptyState, cfg, nil); err != nil {
 			t.Fatalf("expected subnet_ids alone to be accepted, got: %v", err)
 		}
 	})
@@ -202,7 +203,7 @@ func TestAwsNetworkSubnetIDPinning(t *testing.T) {
 		}
 		cfg := terraform.NewResourceConfigRaw(attrs)
 
-		if _, err := res.Diff(nil, emptyState, cfg, nil); err != nil {
+		if _, err := res.Diff(context.Background(), emptyState, cfg, nil); err != nil {
 			t.Fatalf("expected subnet_id alone to be accepted, got: %v", err)
 		}
 	})

@@ -48,9 +48,9 @@ resource "celerdatabyoc_cluster_user" "user_01" {
 
 Set either `db_connection` or all of `cluster_id`, `login_user` and `login_password`.
 
-- `db_connection`: (Map of String, Sensitive) `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can create users, for example `admin`). Changing `cluster_id` forces a new resource; changing the login updates in place. Moving from the separate arguments to `db_connection` on the same cluster does not recreate the user.
+- `db_connection`: (Map of String, Sensitive) `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can create users, for example `admin`). Every change updates in place: a new login is simply stored, and a new `cluster_id` moves the user to that cluster, created with `user_password`. Moving from the separate arguments to `db_connection` does not recreate the user. See [Changing the cluster](./cluster_role.md#changing-the-cluster) and [Deleting](./cluster_role.md#deleting).
 
-- `cluster_id`: (String, Deprecated) The ID of the `celerdatabyoc_elastic_cluster_v2` resource. Changing it forces a new resource. Use `db_connection` instead.
+- `cluster_id`: (String, Deprecated) The ID of the `celerdatabyoc_elastic_cluster_v2` resource. Changing it moves the user to that cluster. Use `db_connection` instead.
 
 - `login_user`: (String, Deprecated) The name of the database user who has permission to create other database users. Use `db_connection` instead.
 
@@ -70,6 +70,7 @@ This resource exports the following attribute:
 
 - The login credentials are stored in the Terraform state as sensitive values.
 - After `login_password` is rotated outside Terraform, the next plan shows a warning instead of failing, and the apply stores the new credentials. Changing only the login does not change the user.
+- Destroying the user fails while the cluster exists but is not running; earlier versions only warned and left the user in the database. A deleted or released cluster, or a user already dropped outside Terraform, needs nothing.
 
 ## See Also
 

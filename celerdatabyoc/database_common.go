@@ -8,6 +8,8 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"terraform-provider-celerdatabyoc/celerdata-sdk/service/cluster"
 )
@@ -33,15 +35,15 @@ func readPrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Resour
 		return nil, true, skipRefresh("not refreshed: no db_connection",
 			fmt.Sprintf("%s has no db_connection in state yet (for example right after an import); add db_connection to the configuration and apply to refresh it", d.Id()))
 	}
-	resp, err := api.Get(ctx, &cluster.GetReq{ClusterID: conn.ClusterID})
-	if err != nil {
-		return nil, true, genErrorDiag(conn.ClusterID, err)
+	c, gone, diags := lookupCluster(ctx, api, conn.ClusterID)
+	if diags != nil {
+		return nil, true, diags
 	}
-	if resp.Cluster == nil || resp.Cluster.ClusterState == cluster.ClusterStateReleased {
+	if gone {
 		d.SetId("")
 		return nil, true, nil
 	}
-	if diags, notRunning := checkClusterIsRunning(resp.Cluster, nil, false); notRunning {
+	if diags, notRunning := checkClusterIsRunning(c, nil, false); notRunning {
 		return nil, true, diags
 	}
 	return conn, false, nil
@@ -72,21 +74,25 @@ func writePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Resou
 }
 
 // deletePrecheck resolves the connection for a Delete. gone=true means the cluster
-// no longer exists, so there is nothing left to remove.
+// no longer exists, so there is nothing left to remove; a cluster that exists but
+// is not running fails the Delete, since its objects cannot be removed then.
 func deletePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.ResourceData) (*dbConnection, bool, diag.Diagnostics) {
 	conn, diags := requireConnection(d)
 	if diags != nil {
 		return nil, false, diags
 	}
-	resp, err := api.Get(ctx, &cluster.GetReq{ClusterID: conn.ClusterID})
-	if err != nil {
-		return nil, false, genErrorDiag(conn.ClusterID, err)
+	c, gone, diags := lookupCluster(ctx, api, conn.ClusterID)
+	if diags != nil || gone {
+		return nil, gone, diags
 	}
-	if resp.Cluster == nil || resp.Cluster.ClusterState == cluster.ClusterStateReleased {
-		return nil, true, nil
-	}
-	if diags, notRunning := checkClusterIsRunning(resp.Cluster, nil, true); notRunning {
-		return nil, false, diags
+	if c.ClusterState != cluster.ClusterStateRunning {
+		return nil, false, diag.Diagnostics{{
+			Severity: diag.Error,
+			Summary:  "cluster not in \"running\" state",
+			Detail: fmt.Sprintf("cannot delete %s: cluster %s is %s, and database objects can only be removed from a running cluster. "+
+				"Resume the cluster and apply again, or run `terraform state rm` to stop managing the object without removing it.",
+				d.Id(), conn.ClusterID, c.ClusterState),
+		}}
 	}
 	return conn, false, nil
 }
@@ -117,8 +123,98 @@ func decodeID(id string, n int, format string) ([]string, error) {
 	return parts, nil
 }
 
-// updateConnectionOnly is the Update of resources whose only in-place change is a
-// new login: the new connection is simply saved to state.
-func updateConnectionOnly(_ context.Context, _ *schema.ResourceData, _ interface{}) diag.Diagnostics {
+// lookupCluster fetches a cluster. gone=true means it was deleted (the API answers
+// NotFound) or released.
+func lookupCluster(ctx context.Context, api cluster.IClusterAPI, clusterID string) (*cluster.Cluster, bool, diag.Diagnostics) {
+	resp, err := api.Get(ctx, &cluster.GetReq{ClusterID: clusterID})
+	if status.Code(err) == codes.NotFound {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, genErrorDiag(clusterID, err)
+	}
+	if resp.Cluster == nil || resp.Cluster.ClusterState == cluster.ClusterStateReleased {
+		return nil, true, nil
+	}
+	return resp.Cluster, false, nil
+}
+
+// clusterMove is how a resource moves its object from one cluster to another.
+type clusterMove struct {
+	// what names the object in messages, e.g. "role analyst".
+	what string
+	// create makes the object in the new cluster with the resource's full
+	// configuration.
+	create func(conn *dbConnection) error
+	// remove deletes the object from the old cluster, using the old login.
+	remove func(conn *dbConnection) error
+}
+
+// moveCluster handles an Update whose connection points at another cluster: the
+// object is created in the new cluster, then removed from the old one on a best-effort
+// basis. A cluster id change never replaces the resource, because an id that is
+// unknown at plan time (the cluster being replaced, or a value read during the
+// apply) cannot be told from an unchanged one, and Terraform rejects a plan that
+// turns an update into a replacement at apply time.
+//
+// moved=false means the cluster did not change (or the state had no connection yet,
+// e.g. after an import) and the caller goes on with its own update. legacy reads the
+// old connection from the legacy attributes of cluster_user as well.
+func moveCluster(ctx context.Context, api cluster.IClusterAPI, d *schema.ResourceData, legacy bool, m clusterMove) (bool, diag.Diagnostics) {
+	// Any failure, including the checks, must keep the old state so the next plan
+	// tries the move again: SDKv2 otherwise saves the new configuration to state
+	// even when the Update fails.
+	d.Partial(true)
+	oldConn := previousConnection(d, legacy)
+	newConn, ok, err := resolveConnection(d)
+	if err != nil {
+		return true, diag.FromErr(err)
+	}
+	if oldConn == nil || !ok || oldConn.ClusterID == newConn.ClusterID {
+		d.Partial(false)
+		return false, nil
+	}
+	if diags := requireRunningCluster(ctx, api, newConn.ClusterID); diags != nil {
+		return true, diags
+	}
+	if err := m.create(newConn); err != nil {
+		return true, diag.Errorf("failed to create %s in cluster %s: %s", m.what, newConn.ClusterID, err.Error())
+	}
+	d.Partial(false)
+	return true, removeFromOldCluster(ctx, api, oldConn, m)
+}
+
+// removeFromOldCluster removes a moved object from the cluster it left. Failures are
+// warnings: the object already exists in the new cluster, and the old cluster is
+// usually gone anyway (it was replaced), in which case there is nothing to do.
+func removeFromOldCluster(ctx context.Context, api cluster.IClusterAPI, oldConn *dbConnection, m clusterMove) diag.Diagnostics {
+	leftBehind := func(reason string) diag.Diagnostics {
+		return diag.Diagnostics{{
+			Severity: diag.Warning,
+			Summary:  "old object not removed",
+			Detail:   fmt.Sprintf("%s was moved from cluster %s, but could not be removed from it: %s. Remove it manually if the cluster is still in use.", m.what, oldConn.ClusterID, reason),
+		}}
+	}
+	c, gone, diags := lookupCluster(ctx, api, oldConn.ClusterID)
+	if gone {
+		return nil
+	}
+	if diags != nil {
+		return leftBehind(diagSummary(diags))
+	}
+	if c.ClusterState != cluster.ClusterStateRunning {
+		return leftBehind(fmt.Sprintf("the cluster is %s, not running", c.ClusterState))
+	}
+	if err := m.remove(oldConn); err != nil {
+		return leftBehind(err.Error())
+	}
 	return nil
+}
+
+func diagSummary(diags diag.Diagnostics) string {
+	parts := make([]string, 0, len(diags))
+	for _, d := range diags {
+		parts = append(parts, d.Summary)
+	}
+	return strings.Join(parts, "; ")
 }

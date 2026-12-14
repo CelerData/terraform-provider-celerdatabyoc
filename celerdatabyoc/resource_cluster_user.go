@@ -5,7 +5,6 @@ import (
 	"crypto/md5"
 	"fmt"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"log"
@@ -24,11 +23,10 @@ func resourceClusterUser() *schema.Resource {
 		ReadContext:   queryDatabaseUser,
 		UpdateContext: updateDatabaseUser,
 		DeleteContext: deleteDatabaseUser,
-		CustomizeDiff: customdiff.All(forceNewOnConnectionCluster("cluster_id")),
 		Schema: map[string]*schema.Schema{
 			"db_connection": connection,
 			"cluster_id": {
-				Description:   "Deprecated: use db_connection. Changing it forces a new resource.",
+				Description:   "Deprecated: use db_connection. A new cluster_id moves the user to that cluster.",
 				Type:          schema.TypeString,
 				Optional:      true,
 				ValidateFunc:  validation.StringIsNotEmpty,
@@ -99,14 +97,15 @@ func requireConnection(d *schema.ResourceData) (*dbConnection, diag.Diagnostics)
 
 // requireRunningCluster fails unless the cluster exists and is running.
 func requireRunningCluster(ctx context.Context, clusterApi cluster.IClusterAPI, clusterId string) diag.Diagnostics {
-	resp, err := clusterApi.Get(ctx, &cluster.GetReq{ClusterID: clusterId})
-	if err != nil {
-		return genErrorDiag(clusterId, err)
+	c, gone, diags := lookupCluster(ctx, clusterApi, clusterId)
+	if diags != nil {
+		return diags
 	}
-	if diagnostics, hasDiag := checkIsClusterExist(resp.Cluster, clusterId); hasDiag {
+	if gone {
+		diagnostics, _ := checkIsClusterExist(nil, clusterId)
 		return diagnostics
 	}
-	if diagnostics, hasDiag := checkClusterIsRunning(resp.Cluster, nil, true); hasDiag {
+	if diagnostics, hasDiag := checkClusterIsRunning(c, nil, true); hasDiag {
 		return diagnostics
 	}
 	return nil
@@ -129,13 +128,11 @@ func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interfa
 	}
 
 	clusterApi := databaseAPI(i)
-	resp, err := clusterApi.Get(ctx, &cluster.GetReq{ClusterID: conn.ClusterID})
-	if err != nil {
-		return genErrorDiag(conn.ClusterID, err)
+	clusterInfo, gone, diags := lookupCluster(ctx, clusterApi, conn.ClusterID)
+	if diags != nil {
+		return diags
 	}
-
-	clusterInfo := resp.Cluster
-	if clusterInfo == nil || clusterInfo.ClusterState == cluster.ClusterStateReleased {
+	if gone {
 		data.SetId("")
 		return diag.Diagnostics{}
 	}
@@ -238,65 +235,78 @@ func genDatabaseUserId(clusterId string, userName string) string {
 }
 
 func deleteDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
-	conn, diags := requireConnection(data)
-	if diags != nil {
+	clusterApi := databaseAPI(i)
+	conn, gone, diags := deletePrecheck(ctx, clusterApi, data)
+	if gone || diags != nil {
 		return diags
 	}
-	clusterApi := databaseAPI(i)
-
-	var diagnostics diag.Diagnostics
-	resp, err := clusterApi.Get(ctx, &cluster.GetReq{ClusterID: conn.ClusterID})
-	if err != nil {
-		return genErrorDiag(conn.ClusterID, err)
-	}
-
-	clusterInfo := resp.Cluster
-	if clusterInfo == nil || clusterInfo.ClusterState == cluster.ClusterStateReleased {
-		data.SetId("")
-		diagnostics = append(diagnostics, diag.Diagnostic{
-			Severity: diag.Warning,
-			Summary:  "cluster doesn't exist",
-			Detail:   fmt.Sprintf("cluster[%s] does not exist", conn.ClusterID),
-		})
-		return diagnostics
-	}
-
-	diagnostics, hasDiag := checkClusterIsRunning(clusterInfo, diagnostics, false)
-	if hasDiag {
-		return diagnostics
-	}
-
 	userName := data.Get("user_name").(string)
-	_, err = clusterApi.DropDatabaseUser(ctx, &cluster.DropDatabaseUserReq{
+	if err := dropDatabaseUser(ctx, clusterApi, conn, userName); err != nil {
+		log.Printf("[ERROR] drop database user %s error:%s", userName, err.Error())
+		return diag.Errorf("Failed to drop database user %s. errMsg:%s", userName, err.Error())
+	}
+	return diag.Diagnostics{}
+}
+
+// dropDatabaseUser drops the user unless it is already gone: DROP USER fails on a
+// user that does not exist.
+func dropDatabaseUser(ctx context.Context, clusterApi cluster.IClusterAPI, conn *dbConnection, userName string) error {
+	resp, err := clusterApi.CheckDatabaseUser(ctx, &cluster.CheckDatabaseUserReq{
 		ClusterId:     conn.ClusterID,
 		UserInfo:      cluster.DatabaseUserInfo{UserName: userName},
 		LoginUserInfo: conn.loginInfo(),
 	})
 	if err != nil {
-		log.Printf("[ERROR] drop database user %s error:%s", userName, err.Error())
-		return diag.Errorf("Failed to drop database user %s. errMsg:%s", userName, err.Error())
+		return err
 	}
-	data.SetId("")
-	return diag.Diagnostics{}
+	if !resp.Exist {
+		return nil
+	}
+	_, err = clusterApi.DropDatabaseUser(ctx, &cluster.DropDatabaseUserReq{
+		ClusterId:     conn.ClusterID,
+		UserInfo:      cluster.DatabaseUserInfo{UserName: userName},
+		LoginUserInfo: conn.loginInfo(),
+	})
+	return err
 }
 
 func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
+	clusterApi := databaseAPI(i)
+	userName := data.Get("user_name").(string)
+	moved, diags := moveCluster(ctx, clusterApi, data, true, clusterMove{
+		what: "user " + userName,
+		create: func(conn *dbConnection) error {
+			_, err := clusterApi.CreateDatabaseUser(ctx, &cluster.CreateDatabaseUserReq{
+				ClusterId:     conn.ClusterID,
+				NewUserInfo:   cluster.DatabaseUserInfo{UserName: userName, Password: data.Get("user_password").(string)},
+				LoginUserInfo: conn.loginInfo(),
+			})
+			return err
+		},
+		remove: func(conn *dbConnection) error { return dropDatabaseUser(ctx, clusterApi, conn, userName) },
+	})
+	if moved {
+		if !diags.HasError() {
+			conn, _, _ := resolveConnection(data)
+			data.SetId(genDatabaseUserId(conn.ClusterID, userName))
+		}
+		return diags
+	}
 	// A new login alone (password rotation, moving to connection) needs no call.
 	if !data.HasChange("user_password") {
 		return diag.Diagnostics{}
 	}
+	// On any failure, including the checks, keep the old password in state so the
+	// next plan retries it.
+	data.Partial(true)
 	conn, diags := requireConnection(data)
 	if diags != nil {
 		return diags
 	}
-	clusterApi := databaseAPI(i)
 	if diags := requireRunningCluster(ctx, clusterApi, conn.ClusterID); diags != nil {
 		return diags
 	}
 
-	userName := data.Get("user_name").(string)
-	// On failure keep the old password in state so the next plan retries it.
-	data.Partial(true)
 	_, err := clusterApi.ResetDatabaseUserPassword(ctx, &cluster.ResetDatabaseUserPasswordReq{
 		ClusterId: conn.ClusterID,
 		UserInfo: cluster.DatabaseUserInfo{

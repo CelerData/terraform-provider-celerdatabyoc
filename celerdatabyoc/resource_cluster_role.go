@@ -17,9 +17,8 @@ func resourceClusterRole() *schema.Resource {
 		Description:   "A role in the StarRocks database of a cluster.",
 		CreateContext: createClusterRole,
 		ReadContext:   readClusterRole,
-		UpdateContext: updateConnectionOnly,
+		UpdateContext: updateClusterRole,
 		DeleteContext: deleteClusterRole,
-		CustomizeDiff: forceNewOnConnectionCluster(),
 		Schema: map[string]*schema.Schema{
 			"db_connection": connectionSchema(true),
 			"role_name": {
@@ -73,13 +72,40 @@ func readClusterRole(ctx context.Context, d *schema.ResourceData, meta interface
 	return nil
 }
 
+// updateClusterRole moves the role to a new cluster; a new login alone needs no call.
+func updateClusterRole(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	api := databaseAPI(meta)
+	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
+		what:   "role " + d.Get("role_name").(string),
+		create: func(conn *dbConnection) error { return api.CreateDatabaseRole(ctx, clusterRoleReq(conn, d)) },
+		remove: func(conn *dbConnection) error { return dropClusterRole(ctx, api, conn, d) },
+	})
+	if moved && !diags.HasError() {
+		d.SetId(encodeID(d.Get("db_connection.cluster_id").(string), d.Get("role_name").(string)))
+	}
+	return diags
+}
+
+// dropClusterRole drops the role unless it is already gone: DROP ROLE fails on a
+// role that does not exist.
+func dropClusterRole(ctx context.Context, api cluster.IClusterAPI, conn *dbConnection, d *schema.ResourceData) error {
+	resp, err := api.CheckDatabaseRole(ctx, clusterRoleReq(conn, d))
+	if err != nil {
+		return err
+	}
+	if !resp.Exist {
+		return nil
+	}
+	return api.DropDatabaseRole(ctx, clusterRoleReq(conn, d))
+}
+
 func deleteClusterRole(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, gone, diags := deletePrecheck(ctx, api, d)
 	if gone || diags != nil {
 		return diags
 	}
-	if err := api.DropDatabaseRole(ctx, clusterRoleReq(conn, d)); err != nil {
+	if err := dropClusterRole(ctx, api, conn, d); err != nil {
 		return diag.Errorf("failed to drop role %s: %s", d.Get("role_name").(string), err.Error())
 	}
 	return nil

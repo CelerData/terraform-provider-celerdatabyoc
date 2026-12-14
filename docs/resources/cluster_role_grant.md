@@ -37,7 +37,7 @@ resource "celerdatabyoc_cluster_role_grant" "etl_platform" {
 
 ## Argument Reference
 
-- `db_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Changing `cluster_id` forces a new resource.
+- `db_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Every change updates in place; a new `cluster_id` moves the grant to that cluster. See [Changing the cluster](./cluster_role.md#changing-the-cluster) and [Deleting](./cluster_role.md#deleting).
 - `role`: (String, Forces new resource) The role being granted.
 - `user`: (String, Forces new resource) The user that receives the role (host `%`). Exactly one of `user` and `parent_role` is set.
 - `parent_role`: (String, Forces new resource) The role that receives the role. Exactly one of `user` and `parent_role` is set.

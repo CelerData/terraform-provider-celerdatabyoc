@@ -18,9 +18,8 @@ func resourceClusterRoleGrant() *schema.Resource {
 		Description:   "Grants a role to a user or to another role in the StarRocks database of a cluster.",
 		CreateContext: createClusterRoleGrant,
 		ReadContext:   readClusterRoleGrant,
-		UpdateContext: updateConnectionOnly,
+		UpdateContext: updateClusterRoleGrant,
 		DeleteContext: deleteClusterRoleGrant,
-		CustomizeDiff: forceNewOnConnectionCluster(),
 		Schema: map[string]*schema.Schema{
 			"db_connection": connectionSchema(true),
 			"role": {
@@ -102,14 +101,40 @@ func readClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta inte
 	return nil
 }
 
+// updateClusterRoleGrant moves the grant to a new cluster; a new login alone needs no call.
+func updateClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	api := databaseAPI(meta)
+	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
+		what:   "grant of role " + d.Get("role").(string),
+		create: func(conn *dbConnection) error { return api.GrantDatabaseRole(ctx, roleGrantReq(conn, d)) },
+		remove: func(conn *dbConnection) error { return revokeClusterRoleGrant(ctx, api, conn, d) },
+	})
+	if moved && !diags.HasError() {
+		d.SetId(roleGrantID(d.Get("db_connection.cluster_id").(string), d.Get("role").(string), roleGrantee(d)))
+	}
+	return diags
+}
+
+// revokeClusterRoleGrant revokes the role unless the grant is already gone, e.g.
+// because the role or the grantee was dropped outside Terraform.
+func revokeClusterRoleGrant(ctx context.Context, api cluster.IClusterAPI, conn *dbConnection, d *schema.ResourceData) error {
+	resp, err := api.CheckDatabaseRoleGrant(ctx, roleGrantReq(conn, d))
+	if err != nil {
+		return err
+	}
+	if !resp.Exist {
+		return nil
+	}
+	return api.RevokeDatabaseRole(ctx, roleGrantReq(conn, d))
+}
+
 func deleteClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, gone, diags := deletePrecheck(ctx, api, d)
 	if gone || diags != nil {
 		return diags
 	}
-	// Revoking a role that is no longer granted is a no-op in StarRocks.
-	if err := api.RevokeDatabaseRole(ctx, roleGrantReq(conn, d)); err != nil {
+	if err := revokeClusterRoleGrant(ctx, api, conn, d); err != nil {
 		return diag.Errorf("failed to revoke role %s: %s", d.Get("role").(string), err.Error())
 	}
 	return nil

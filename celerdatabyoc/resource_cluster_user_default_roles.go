@@ -23,7 +23,6 @@ func resourceClusterUserDefaultRoles() *schema.Resource {
 		ReadContext:   readClusterUserDefaultRoles,
 		UpdateContext: updateClusterUserDefaultRoles,
 		DeleteContext: deleteClusterUserDefaultRoles,
-		CustomizeDiff: forceNewOnConnectionCluster(),
 		Schema: map[string]*schema.Schema{
 			"db_connection": connectionSchema(true),
 			"user_name": {
@@ -99,6 +98,21 @@ func readClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, me
 }
 
 func updateClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+	api := databaseAPI(meta)
+	userName := d.Get("user_name").(string)
+	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
+		what: "default roles of user " + userName,
+		create: func(conn *dbConnection) error {
+			return api.SetDatabaseUserDefaultRoles(ctx, defaultRolesReq(conn, d, setToStrings(d.Get("roles"))))
+		},
+		remove: func(conn *dbConnection) error { return resetDefaultRoles(ctx, api, conn, d) },
+	})
+	if moved {
+		if !diags.HasError() {
+			d.SetId(encodeID(d.Get("db_connection.cluster_id").(string), userName))
+		}
+		return diags
+	}
 	// A new login alone needs no call.
 	if !d.HasChange("roles") {
 		return nil
@@ -112,27 +126,30 @@ func updateClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, 
 	return nil
 }
 
-// deleteClusterUserDefaultRoles sets the default role back to NONE, unless the user is gone.
+// resetDefaultRoles sets the default role back to NONE, unless the user is gone.
+func resetDefaultRoles(ctx context.Context, api cluster.IClusterAPI, conn *dbConnection, d *schema.ResourceData) error {
+	resp, err := api.CheckDatabaseUser(ctx, &cluster.CheckDatabaseUserReq{
+		ClusterId:     conn.ClusterID,
+		UserInfo:      cluster.DatabaseUserInfo{UserName: d.Get("user_name").(string)},
+		LoginUserInfo: conn.loginInfo(),
+	})
+	if err != nil {
+		return fmt.Errorf("failed to check the user: %w", err)
+	}
+	if !resp.Exist {
+		return nil
+	}
+	return api.SetDatabaseUserDefaultRoles(ctx, defaultRolesReq(conn, d, []string{}))
+}
+
 func deleteClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, gone, diags := deletePrecheck(ctx, api, d)
 	if gone || diags != nil {
 		return diags
 	}
-	userName := d.Get("user_name").(string)
-	resp, err := api.CheckDatabaseUser(ctx, &cluster.CheckDatabaseUserReq{
-		ClusterId:     conn.ClusterID,
-		UserInfo:      cluster.DatabaseUserInfo{UserName: userName},
-		LoginUserInfo: conn.loginInfo(),
-	})
-	if err != nil {
-		return diag.Errorf("failed to check user %s: %s", userName, err.Error())
-	}
-	if !resp.Exist {
-		return nil
-	}
-	if err := api.SetDatabaseUserDefaultRoles(ctx, defaultRolesReq(conn, d, []string{})); err != nil {
-		return diag.Errorf("failed to reset default roles of user %s: %s", userName, err.Error())
+	if err := resetDefaultRoles(ctx, api, conn, d); err != nil {
+		return diag.Errorf("failed to reset default roles of user %s: %s", d.Get("user_name").(string), err.Error())
 	}
 	return nil
 }
