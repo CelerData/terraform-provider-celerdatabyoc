@@ -41,6 +41,7 @@ resource "celerdatabyoc_cluster_role_grant" "etl_platform" {
 - `role`: (String, Forces new resource) The role being granted.
 - `user`: (String, Forces new resource) The user that receives the role (host `%`). Exactly one of `user` and `parent_role` is set.
 - `parent_role`: (String, Forces new resource) The role that receives the role. Exactly one of `user` and `parent_role` is set.
+- `deletion_policy`: (String) What a destroy does to the role grant: `DELETE` (default) revokes it; `ABANDON` only removes the resource from the Terraform state. See [Deleting](./cluster_role.md#deleting).
 
 ## Attribute Reference
 

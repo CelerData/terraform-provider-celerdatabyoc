@@ -45,6 +45,7 @@ resource "celerdatabyoc_cluster_role" "this" {
 
 - `db_connection`: (Map of String, Sensitive) How to reach the database: `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can manage roles, for example `admin`). All three keys are required. Every change updates in place: a new login is simply stored, and a new `cluster_id` moves the role to that cluster (see [Changing the cluster](#changing-the-cluster)).
 - `role_name`: (String, Forces new resource) The name of the role.
+- `deletion_policy`: (String) What a destroy does to the role: `DELETE` (default) drops it; `ABANDON` only removes the resource from the Terraform state and leaves the role in the database. See [Deleting](#deleting).
 
 ## Attribute Reference
 
@@ -63,17 +64,36 @@ Names are URL path-escaped in the ID (for example `/` is `%2F`). After the impor
 A change of `cluster_id` never replaces the resource; the plan shows an in-place update. This also covers a `cluster_id` that is unknown at plan time, for example because the cluster is being replaced or the ID comes from a data source: if it turns out to be the same cluster, nothing is changed. When the cluster did change, the apply:
 
 1. creates the object in the new cluster, which must be **Running** (if this fails, the state keeps the old cluster and the next apply tries again);
-2. removes it from the old cluster with the old login, if the old cluster still exists and is running. If that is not possible, the apply succeeds with a warning and the old object is left in place. An old cluster that was deleted or released needs nothing.
+2. removes it from the old cluster with the old login, if the old cluster still exists and is running. If that is not possible, the apply succeeds with a warning and the old object is left in place. An old cluster that was deleted or released needs nothing. With `deletion_policy = "ABANDON"` this step is skipped and the old object is left in place.
 
 The same applies to `celerdatabyoc_cluster_grant`, `celerdatabyoc_cluster_role_grant`, `celerdatabyoc_cluster_user_default_roles` and `celerdatabyoc_cluster_user`.
 
 ## Deleting
 
-On destroy:
+On destroy, with the default `deletion_policy = "DELETE"`:
 
 - If the cluster no longer exists (deleted or released), there is nothing to remove and the resource is simply dropped from the state.
-- If the cluster exists but is not **Running**, the destroy fails. Resume the cluster first, or remove the resource from the state with `terraform state rm` if it should be left alone.
+- If the cluster exists but is not **Running**, the destroy fails, because database objects can only be removed from a running cluster. See below for the ways around it.
 - If the role was already dropped outside Terraform, the destroy succeeds.
+
+With `deletion_policy = "ABANDON"` the destroy runs nothing on the cluster: the resource is only removed from the state, and the object stays in the database. (The refresh before a destroy still reads the cluster status.) Use it for objects that should outlive this configuration, or to destroy a stopped cluster together with its database objects in one `terraform destroy`. The setting is read from the state, so it must be applied before the destroy; applying it needs no access to the cluster and works while the cluster is stopped. `ABANDON` also applies when a change replaces the resource (for example a new `role_name`): the old object is left in the database.
+
+To stop managing objects of a stopped cluster without changing their `deletion_policy`, replace their resource blocks with `removed` blocks (Terraform 1.7 or later) and apply:
+
+```terraform
+# The resource "celerdatabyoc_cluster_role" "etl" block is deleted; this takes its place.
+removed {
+  from = celerdatabyoc_cluster_role.etl
+
+  lifecycle {
+    destroy = false
+  }
+}
+```
+
+The plan shows the role as no longer managed by Terraform, and the apply removes it from the state without touching the cluster. The cluster resource can be deleted in the same apply, or destroyed afterwards. A `removed` block cannot sit next to a resource block with the same address, and for a resource with `for_each` or `count` it covers every instance. With older Terraform versions use `terraform state rm`.
+
+Alternatively, resume the cluster and destroy again.
 
 The same applies to the other database resources listed above.
 

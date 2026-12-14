@@ -96,6 +96,7 @@ resource "celerdatabyoc_cluster_grant" "analyst" {
 ## Argument Reference
 
 - `db_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Every change updates in place; a new `cluster_id` moves the privileges to that cluster. See [Changing the cluster](./cluster_role.md#changing-the-cluster) and [Deleting](./cluster_role.md#deleting).
+- `deletion_policy`: (String) What a destroy does to the privileges: `DELETE` (default) revokes them; `ABANDON` only removes the resource from the Terraform state. With `ABANDON`, a change that replaces the resource (for example a new `role` or `object_name`) does not revoke the old privileges. See [Deleting](./cluster_role.md#deleting).
 - `role`: (String, Forces new resource) The role that receives the privileges. Exactly one of `role` and `user` is set.
 - `user`: (String, Forces new resource) The user that receives the privileges (host `%`). Exactly one of `role` and `user` is set.
 - `object_type`: (String, Forces new resource) One of the object types below.

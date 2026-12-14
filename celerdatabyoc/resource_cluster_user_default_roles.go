@@ -24,7 +24,8 @@ func resourceClusterUserDefaultRoles() *schema.Resource {
 		UpdateContext: updateClusterUserDefaultRoles,
 		DeleteContext: deleteClusterUserDefaultRoles,
 		Schema: map[string]*schema.Schema{
-			"db_connection": connectionSchema(true),
+			"db_connection":   connectionSchema(true),
+			deletionPolicyKey: deletionPolicySchema(),
 			"user_name": {
 				Description:  "The user whose default roles are set.",
 				Type:         schema.TypeString,
@@ -144,8 +145,8 @@ func resetDefaultRoles(ctx context.Context, api cluster.IClusterAPI, conn *dbCon
 
 func deleteClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	api := databaseAPI(meta)
-	conn, gone, diags := deletePrecheck(ctx, api, d)
-	if gone || diags != nil {
+	conn, skip, diags := deletePrecheck(ctx, api, d)
+	if skip || diags != nil {
 		return diags
 	}
 	if err := resetDefaultRoles(ctx, api, conn, d); err != nil {

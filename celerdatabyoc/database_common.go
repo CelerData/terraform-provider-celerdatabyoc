@@ -3,11 +3,13 @@ package celerdatabyoc
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/url"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -23,10 +25,40 @@ func databaseAPI(meta interface{}) cluster.IClusterAPI {
 	return getApiClient(meta)
 }
 
+const (
+	deletionPolicyKey     = "deletion_policy"
+	deletionPolicyDelete  = "DELETE"
+	deletionPolicyAbandon = "ABANDON"
+)
+
+// ABANDON lets a destroy forget the object, e.g. when the cluster is stopped.
+func deletionPolicySchema() *schema.Schema {
+	return &schema.Schema{
+		Description:  "What a destroy does to the database object: DELETE (default) removes it; ABANDON only removes the resource from the Terraform state and leaves the object in the database. ABANDON also leaves the object in the old cluster when cluster_id changes.",
+		Type:         schema.TypeString,
+		Optional:     true,
+		Default:      deletionPolicyDelete,
+		ValidateFunc: validation.StringInSlice([]string{deletionPolicyDelete, deletionPolicyAbandon}, false),
+	}
+}
+
+// backfillDeletionPolicy sets the default in state from older versions, so the
+// upgrade plans no diff after a refresh.
+func backfillDeletionPolicy(d *schema.ResourceData) {
+	if v, _ := d.Get(deletionPolicyKey).(string); v == "" {
+		_ = d.Set(deletionPolicyKey, deletionPolicyDelete)
+	}
+}
+
+func abandonsObject(d *schema.ResourceData) bool {
+	return d.Get(deletionPolicyKey).(string) == deletionPolicyAbandon
+}
+
 // readPrecheck decides whether a Read can query the cluster. skip=true means keep
 // the current state as is: there is no connection yet (after an import) or the
 // cluster is not running. A missing or released cluster clears the ID.
 func readPrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.ResourceData) (*dbConnection, bool, diag.Diagnostics) {
+	backfillDeletionPolicy(d)
 	conn, ok, err := resolveConnection(d)
 	if err != nil {
 		return nil, true, diag.FromErr(err)
@@ -73,10 +105,13 @@ func writePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Resou
 	return conn, nil
 }
 
-// deletePrecheck resolves the connection for a Delete. gone=true means the cluster
-// no longer exists, so there is nothing left to remove; a cluster that exists but
-// is not running fails the Delete, since its objects cannot be removed then.
+// deletePrecheck resolves the connection for a Delete. skip=true: ABANDON, or the
+// cluster is gone. A cluster that exists but is not running fails the Delete.
 func deletePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.ResourceData) (*dbConnection, bool, diag.Diagnostics) {
+	if abandonsObject(d) {
+		log.Printf("[INFO] deletion_policy is ABANDON: leaving %s in the database", d.Id())
+		return nil, true, nil
+	}
 	conn, diags := requireConnection(d)
 	if diags != nil {
 		return nil, false, diags
@@ -90,7 +125,9 @@ func deletePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Reso
 			Severity: diag.Error,
 			Summary:  "cluster not in \"running\" state",
 			Detail: fmt.Sprintf("cannot delete %s: cluster %s is %s, and database objects can only be removed from a running cluster. "+
-				"Resume the cluster and apply again, or run `terraform state rm` to stop managing the object without removing it.",
+				"Resume the cluster and apply again; or, to stop managing the object without removing it, replace its resource block "+
+				"with a `removed` block with `lifecycle { destroy = false }` (Terraform 1.7+) or run `terraform state rm`. "+
+				"Setting deletion_policy = \"ABANDON\" in advance avoids this.",
 				d.Id(), conn.ClusterID, c.ClusterState),
 		}}
 	}
@@ -181,6 +218,9 @@ func moveCluster(ctx context.Context, api cluster.IClusterAPI, d *schema.Resourc
 		return true, diag.Errorf("failed to create %s in cluster %s: %s", m.what, newConn.ClusterID, err.Error())
 	}
 	d.Partial(false)
+	if abandonsObject(d) {
+		return true, nil
+	}
 	return true, removeFromOldCluster(ctx, api, oldConn, m)
 }
 

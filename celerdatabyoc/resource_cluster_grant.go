@@ -27,7 +27,8 @@ func resourceClusterGrant() *schema.Resource {
 		UpdateContext: updateClusterGrant,
 		DeleteContext: deleteClusterGrant,
 		Schema: map[string]*schema.Schema{
-			"db_connection": connectionSchema(true),
+			"db_connection":   connectionSchema(true),
+			deletionPolicyKey: deletionPolicySchema(),
 			"role": {
 				Description:  "Role that receives the privileges. Exactly one of role and user is set.",
 				Type:         schema.TypeString,
@@ -285,8 +286,8 @@ func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 
 func deleteClusterGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	api := databaseAPI(meta)
-	conn, gone, diags := deletePrecheck(ctx, api, d)
-	if gone || diags != nil {
+	conn, skip, diags := deletePrecheck(ctx, api, d)
+	if skip || diags != nil {
 		return diags
 	}
 	g, err := grantIdentityFromData(d)

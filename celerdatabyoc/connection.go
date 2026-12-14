@@ -47,7 +47,7 @@ func (c *dbConnection) loginInfo() cluster.DatabaseUserInfo {
 // ok=false when neither is present, e.g. right after an import.
 func resolveConnection(d *schema.ResourceData) (*dbConnection, bool, error) {
 	if raw, ok := d.GetOk(connectionKey); ok {
-		m, _ := raw.(map[string]interface{})
+		m, _ := raw.(map[string]any)
 		var missing []string
 		values := make(map[string]string, len(connectionKeys))
 		for _, k := range connectionKeys {
@@ -81,7 +81,7 @@ func resolveConnection(d *schema.ResourceData) (*dbConnection, bool, error) {
 // connection, e.g. right after an import.
 func previousConnection(d *schema.ResourceData, legacy bool) *dbConnection {
 	oldRaw, _ := d.GetChange(connectionKey)
-	m, _ := oldRaw.(map[string]interface{})
+	m, _ := oldRaw.(map[string]any)
 	value := func(k string) string {
 		if v, _ := m[k].(string); v != "" || !legacy {
 			return v

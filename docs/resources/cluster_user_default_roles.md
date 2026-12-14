@@ -52,6 +52,7 @@ resource "celerdatabyoc_cluster_user_default_roles" "etl" {
 - `db_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Every change updates in place; a new `cluster_id` moves the default roles to that cluster. See [Changing the cluster](./cluster_role.md#changing-the-cluster) and [Deleting](./cluster_role.md#deleting).
 - `user_name`: (String, Forces new resource) The user.
 - `roles`: (Set of String) The roles activated at login. At least one; each must be granted to the user.
+- `deletion_policy`: (String) What a destroy does to the default roles: `DELETE` (default) resets them to none; `ABANDON` only removes the resource from the Terraform state. See [Deleting](./cluster_role.md#deleting).
 
 ## Attribute Reference
 

@@ -21,7 +21,8 @@ func resourceClusterRoleGrant() *schema.Resource {
 		UpdateContext: updateClusterRoleGrant,
 		DeleteContext: deleteClusterRoleGrant,
 		Schema: map[string]*schema.Schema{
-			"db_connection": connectionSchema(true),
+			"db_connection":   connectionSchema(true),
+			deletionPolicyKey: deletionPolicySchema(),
 			"role": {
 				Description:  "The role being granted.",
 				Type:         schema.TypeString,
@@ -130,8 +131,8 @@ func revokeClusterRoleGrant(ctx context.Context, api cluster.IClusterAPI, conn *
 
 func deleteClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	api := databaseAPI(meta)
-	conn, gone, diags := deletePrecheck(ctx, api, d)
-	if gone || diags != nil {
+	conn, skip, diags := deletePrecheck(ctx, api, d)
+	if skip || diags != nil {
 		return diags
 	}
 	if err := revokeClusterRoleGrant(ctx, api, conn, d); err != nil {

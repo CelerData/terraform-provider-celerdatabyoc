@@ -20,7 +20,8 @@ func resourceClusterRole() *schema.Resource {
 		UpdateContext: updateClusterRole,
 		DeleteContext: deleteClusterRole,
 		Schema: map[string]*schema.Schema{
-			"db_connection": connectionSchema(true),
+			"db_connection":   connectionSchema(true),
+			deletionPolicyKey: deletionPolicySchema(),
 			"role_name": {
 				Description:  "Name of the role.",
 				Type:         schema.TypeString,
@@ -101,8 +102,8 @@ func dropClusterRole(ctx context.Context, api cluster.IClusterAPI, conn *dbConne
 
 func deleteClusterRole(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
 	api := databaseAPI(meta)
-	conn, gone, diags := deletePrecheck(ctx, api, d)
-	if gone || diags != nil {
+	conn, skip, diags := deletePrecheck(ctx, api, d)
+	if skip || diags != nil {
 		return diags
 	}
 	if err := dropClusterRole(ctx, api, conn, d); err != nil {

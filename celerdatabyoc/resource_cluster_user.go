@@ -24,7 +24,8 @@ func resourceClusterUser() *schema.Resource {
 		UpdateContext: updateDatabaseUser,
 		DeleteContext: deleteDatabaseUser,
 		Schema: map[string]*schema.Schema{
-			"db_connection": connection,
+			"db_connection":   connection,
+			deletionPolicyKey: deletionPolicySchema(),
 			"cluster_id": {
 				Description:   "Deprecated: use db_connection. A new cluster_id moves the user to that cluster.",
 				Type:          schema.TypeString,
@@ -117,6 +118,7 @@ func skipRefresh(summary, detail string) diag.Diagnostics {
 }
 
 func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
+	backfillDeletionPolicy(data)
 	userName := data.Get("user_name").(string)
 	conn, ok, err := resolveConnection(data)
 	if err != nil {
@@ -236,8 +238,8 @@ func genDatabaseUserId(clusterId string, userName string) string {
 
 func deleteDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
 	clusterApi := databaseAPI(i)
-	conn, gone, diags := deletePrecheck(ctx, clusterApi, data)
-	if gone || diags != nil {
+	conn, skip, diags := deletePrecheck(ctx, clusterApi, data)
+	if skip || diags != nil {
 		return diags
 	}
 	userName := data.Get("user_name").(string)

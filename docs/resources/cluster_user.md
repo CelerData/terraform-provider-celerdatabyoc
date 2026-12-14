@@ -60,6 +60,8 @@ Set either `db_connection` or all of `cluster_id`, `login_user` and `login_passw
 
 - `user_password`: (String, Sensitive) The password of the preceding database user to be created.
 
+- `deletion_policy`: (String) What a destroy does to the user: `DELETE` (default) drops it; `ABANDON` only removes the resource from the Terraform state. See [Deleting](./cluster_role.md#deleting).
+
 ## Attribute Reference
 
 This resource exports the following attribute:
@@ -70,7 +72,7 @@ This resource exports the following attribute:
 
 - The login credentials are stored in the Terraform state as sensitive values.
 - After `login_password` is rotated outside Terraform, the next plan shows a warning instead of failing, and the apply stores the new credentials. Changing only the login does not change the user.
-- Destroying the user fails while the cluster exists but is not running; earlier versions only warned and left the user in the database. A deleted or released cluster, or a user already dropped outside Terraform, needs nothing.
+- Destroying the user fails while the cluster exists but is not running; earlier versions only warned and left the user in the database. Set `deletion_policy = "ABANDON"` or use a `removed` block to leave the user in place instead; see [Deleting](./cluster_role.md#deleting). A deleted or released cluster, or a user already dropped outside Terraform, needs nothing.
 
 ## See Also
 
