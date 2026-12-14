@@ -41,6 +41,48 @@ resource "celerdatabyoc_cluster_role" "this" {
 }
 ```
 
+## Sharing db_connection
+
+`celerdatabyoc_cluster_role`, `celerdatabyoc_cluster_grant`, `celerdatabyoc_cluster_role_grant`, `celerdatabyoc_cluster_user_default_roles` and `celerdatabyoc_cluster_user` all take the same `db_connection`. Define it once in a local and pass it to each resource, as in the examples above. Changing the login, for example after rotating the password, is then a one-line change, applied in place to every resource.
+
+With several clusters, define one connection per cluster. To manage the same objects in every cluster, key the connections by a name and use `for_each`:
+
+```terraform
+locals {
+  db_conns = {
+    analytics = {
+      cluster_id     = celerdatabyoc_elastic_cluster_v2.analytics.id
+      login_user     = "admin"
+      login_password = var.analytics_admin_password
+    }
+    reporting = {
+      cluster_id     = celerdatabyoc_elastic_cluster_v2.reporting.id
+      login_user     = "admin"
+      login_password = var.reporting_admin_password
+    }
+  }
+}
+
+resource "celerdatabyoc_cluster_role" "etl" {
+  for_each = local.db_conns
+
+  db_connection = each.value
+  role_name     = "etl_role"
+}
+
+resource "celerdatabyoc_cluster_role_grant" "etl_user" {
+  for_each = local.db_conns
+
+  db_connection = each.value
+  role          = celerdatabyoc_cluster_role.etl[each.key].role_name
+  user          = "etl_user"
+}
+```
+
+Use names you choose as the keys, not cluster IDs: the keys of `for_each` must be known at plan time, while a cluster ID is not known until the cluster is created. The password variables can be marked `sensitive`.
+
+`db_connection` is a sensitive value: it is hidden in plan output, but it is saved in the Terraform state of every resource that uses it. Keep the state in a remote backend with encryption and restricted access.
+
 ## Argument Reference
 
 - `db_connection`: (Map of String, Sensitive) How to reach the database: `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can manage roles, for example `admin`). All three keys are required. Every change updates in place: a new login is simply stored, and a new `cluster_id` moves the role to that cluster (see [Changing the cluster](#changing-the-cluster)).
