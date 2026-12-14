@@ -17,7 +17,7 @@ import (
 )
 
 // databaseAPI returns the cluster API from the meta (tests pass a fake directly).
-func databaseAPI(meta interface{}) cluster.IClusterAPI {
+func databaseAPI(meta any) cluster.IClusterAPI {
 	if api, ok := meta.(cluster.IClusterAPI); ok {
 		return api
 	}

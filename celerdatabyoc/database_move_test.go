@@ -79,14 +79,14 @@ func moveCases() []moveCase {
 		},
 		{
 			name: "role grant", resource: resourceClusterRoleGrant,
-			attrs: map[string]interface{}{"role": "etl", "user": "alice"},
+			attrs: map[string]interface{}{"role_name": "etl", "to_user": "alice"},
 			oldID: "c1/etl/user/alice", newID: "c2/etl/user/alice",
 			exists:  func(f *fakeDatabaseAPI) { f.roleGrantExists = true },
 			wantNew: []string{"GrantDatabaseRole"}, wantOld: []string{"CheckDatabaseRoleGrant", "RevokeDatabaseRole"},
 		},
 		{
 			name: "grant", resource: resourceClusterGrant,
-			attrs: map[string]interface{}{"role": "etl", "object_type": "database", "object_name": "sales", "privileges": []interface{}{"SELECT"}},
+			attrs: map[string]interface{}{"to_role": "etl", "object_type": "database", "object_name": "sales", "privileges": []interface{}{"SELECT"}},
 			oldID: "c1/role/etl/database///sales/false", newID: "c2/role/etl/database///sales/false",
 			exists:  func(*fakeDatabaseAPI) {},
 			wantNew: []string{"GrantDatabasePrivileges"}, wantOld: []string{"RevokeDatabasePrivileges"},

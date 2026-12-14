@@ -27,7 +27,7 @@ locals {
 # GRANT SELECT, INSERT ON ALL TABLES IN DATABASE sales TO ROLE etl_role
 resource "celerdatabyoc_cluster_grant" "etl_sales" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.etl.role_name
+  to_role       = celerdatabyoc_cluster_role.etl.role_name
   object_type   = "table"
   database      = "sales"
   # No object_name: all tables in the database, including tables created later.
@@ -37,7 +37,7 @@ resource "celerdatabyoc_cluster_grant" "etl_sales" {
 # GRANT USAGE ON WAREHOUSE default_warehouse TO ROLE etl_role
 resource "celerdatabyoc_cluster_grant" "etl_wh" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.etl.role_name
+  to_role       = celerdatabyoc_cluster_role.etl.role_name
   object_type   = "warehouse"
   object_name   = "default_warehouse"
   privileges    = ["USAGE"]
@@ -46,7 +46,7 @@ resource "celerdatabyoc_cluster_grant" "etl_wh" {
 # GRANT CREATE TABLE ON DATABASE sales TO USER etl_user
 resource "celerdatabyoc_cluster_grant" "etl_user_sales" {
   db_connection = local.db_conn
-  user          = celerdatabyoc_cluster_user.etl.user_name
+  to_user       = celerdatabyoc_cluster_user.etl.user_name
   object_type   = "database"
   object_name   = "sales"
   privileges    = ["CREATE TABLE"]
@@ -55,7 +55,7 @@ resource "celerdatabyoc_cluster_grant" "etl_user_sales" {
 # SET CATALOG hive_catalog; GRANT SELECT ON TABLE sampledb.elb_logs TO ROLE analyst_role
 resource "celerdatabyoc_cluster_grant" "analyst_hive_logs" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.analyst.role_name
+  to_role       = celerdatabyoc_cluster_role.analyst.role_name
   object_type   = "table"
   catalog       = "hive_catalog"
   database      = "sampledb"
@@ -66,7 +66,7 @@ resource "celerdatabyoc_cluster_grant" "analyst_hive_logs" {
 # GRANT USAGE ON FUNCTION sales.mask_email(VARCHAR) TO ROLE analyst_role
 resource "celerdatabyoc_cluster_grant" "analyst_mask_email" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.analyst.role_name
+  to_role       = celerdatabyoc_cluster_role.analyst.role_name
   object_type   = "function"
   database      = "sales"
   object_name   = "mask_email(VARCHAR)"
@@ -76,7 +76,7 @@ resource "celerdatabyoc_cluster_grant" "analyst_mask_email" {
 # GRANT USAGE ON ALL GLOBAL FUNCTIONS TO ROLE analyst_role
 resource "celerdatabyoc_cluster_grant" "analyst_global_functions" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.analyst.role_name
+  to_role       = celerdatabyoc_cluster_role.analyst.role_name
   object_type   = "global_function"
   privileges    = ["USAGE"]
 }
@@ -86,7 +86,7 @@ resource "celerdatabyoc_cluster_grant" "analyst" {
   for_each = toset(["sales", "marketing"])
 
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.analyst.role_name
+  to_role       = celerdatabyoc_cluster_role.analyst.role_name
   object_type   = "table"
   database      = each.key
   privileges    = ["SELECT"]
@@ -96,9 +96,9 @@ resource "celerdatabyoc_cluster_grant" "analyst" {
 ## Argument Reference
 
 - `db_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Every change updates in place; a new `cluster_id` moves the privileges to that cluster. See [Changing the cluster](./cluster_role.md#changing-the-cluster) and [Deleting](./cluster_role.md#deleting).
-- `deletion_policy`: (String) What a destroy does to the privileges: `DELETE` (default) revokes them; `ABANDON` only removes the resource from the Terraform state. With `ABANDON`, a change that replaces the resource (for example a new `role` or `object_name`) does not revoke the old privileges. See [Deleting](./cluster_role.md#deleting).
-- `role`: (String, Forces new resource) The role that receives the privileges. Exactly one of `role` and `user` is set.
-- `user`: (String, Forces new resource) The user that receives the privileges (host `%`). Exactly one of `role` and `user` is set.
+- `deletion_policy`: (String) What a destroy does to the privileges: `DELETE` (default) revokes them; `ABANDON` only removes the resource from the Terraform state. With `ABANDON`, a change that replaces the resource (for example a new `to_role` or `object_name`) does not revoke the old privileges. See [Deleting](./cluster_role.md#deleting).
+- `to_role`: (String, Forces new resource) The role that receives the privileges (`TO ROLE`). Exactly one of `to_role` and `to_user` is set.
+- `to_user`: (String, Forces new resource) The user that receives the privileges (`TO USER`, host `%`). Exactly one of `to_role` and `to_user` is set.
 - `object_type`: (String, Forces new resource) One of the object types below.
 - `database`: (String, Forces new resource) The database of a `table`, `view`, `materialized_view` or `function`. Required for those types, empty for the others.
 - `object_name`: (String, Forces new resource) The object. Leave it empty to grant on all objects of the type, including objects created later (`ON ALL TABLES IN DATABASE <database>`, `ON ALL DATABASES`, ...). For `object_type = "database"` it is the database name; for `function` and `global_function` it is the function signature (see below). Must be empty for `system`.

@@ -23,28 +23,28 @@ func resourceClusterRoleGrant() *schema.Resource {
 		Schema: map[string]*schema.Schema{
 			"db_connection":   connectionSchema(true),
 			deletionPolicyKey: deletionPolicySchema(),
-			"role": {
+			"role_name": {
 				Description:  "The role being granted.",
 				Type:         schema.TypeString,
 				Required:     true,
 				ForceNew:     true,
 				ValidateFunc: validation.StringIsNotEmpty,
 			},
-			"user": {
-				Description:  "User (host '%') that receives the role. Exactly one of user and parent_role is set.",
+			"to_user": {
+				Description:  "User (host '%') that receives the role. Exactly one of to_user and to_role is set.",
 				Type:         schema.TypeString,
 				Optional:     true,
 				ForceNew:     true,
 				ValidateFunc: validation.StringIsNotEmpty,
-				ExactlyOneOf: []string{"user", "parent_role"},
+				ExactlyOneOf: []string{"to_user", "to_role"},
 			},
-			"parent_role": {
-				Description:  "Role that receives the role. Exactly one of user and parent_role is set.",
+			"to_role": {
+				Description:  "Role that receives the role. Exactly one of to_user and to_role is set.",
 				Type:         schema.TypeString,
 				Optional:     true,
 				ForceNew:     true,
 				ValidateFunc: validation.StringIsNotEmpty,
-				ExactlyOneOf: []string{"user", "parent_role"},
+				ExactlyOneOf: []string{"to_user", "to_role"},
 			},
 		},
 		Importer: &schema.ResourceImporter{
@@ -54,14 +54,14 @@ func resourceClusterRoleGrant() *schema.Resource {
 }
 
 func roleGrantee(d *schema.ResourceData) cluster.DatabaseGrantee {
-	return cluster.DatabaseGrantee{Role: d.Get("parent_role").(string), User: d.Get("user").(string)}
+	return cluster.DatabaseGrantee{Role: d.Get("to_role").(string), User: d.Get("to_user").(string)}
 }
 
 func roleGrantReq(conn *dbConnection, d *schema.ResourceData) *cluster.DatabaseRoleGrantReq {
 	return &cluster.DatabaseRoleGrantReq{
 		ClusterId:     conn.ClusterID,
 		LoginUserInfo: conn.loginInfo(),
-		RoleName:      d.Get("role").(string),
+		RoleName:      d.Get("role_name").(string),
 		Grantee:       roleGrantee(d),
 	}
 }
@@ -80,9 +80,9 @@ func createClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta an
 		return diags
 	}
 	if err := api.GrantDatabaseRole(ctx, roleGrantReq(conn, d)); err != nil {
-		return diag.Errorf("failed to grant role %s: %s", d.Get("role").(string), err.Error())
+		return diag.Errorf("failed to grant role %s: %s", d.Get("role_name").(string), err.Error())
 	}
-	d.SetId(roleGrantID(conn.ClusterID, d.Get("role").(string), roleGrantee(d)))
+	d.SetId(roleGrantID(conn.ClusterID, d.Get("role_name").(string), roleGrantee(d)))
 	return nil
 }
 
@@ -106,12 +106,12 @@ func readClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta any)
 func updateClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
-		what:   "grant of role " + d.Get("role").(string),
+		what:   "grant of role " + d.Get("role_name").(string),
 		create: func(conn *dbConnection) error { return api.GrantDatabaseRole(ctx, roleGrantReq(conn, d)) },
 		remove: func(conn *dbConnection) error { return revokeClusterRoleGrant(ctx, api, conn, d) },
 	})
 	if moved && !diags.HasError() {
-		d.SetId(roleGrantID(d.Get("db_connection.cluster_id").(string), d.Get("role").(string), roleGrantee(d)))
+		d.SetId(roleGrantID(d.Get("db_connection.cluster_id").(string), d.Get("role_name").(string), roleGrantee(d)))
 	}
 	return diags
 }
@@ -135,7 +135,7 @@ func deleteClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta an
 		return diags
 	}
 	if err := revokeClusterRoleGrant(ctx, api, conn, d); err != nil {
-		return diag.Errorf("failed to revoke role %s: %s", d.Get("role").(string), err.Error())
+		return diag.Errorf("failed to revoke role %s: %s", d.Get("role_name").(string), err.Error())
 	}
 	return nil
 }
@@ -145,11 +145,11 @@ func importClusterRoleGrant(_ context.Context, d *schema.ResourceData, _ any) ([
 	if err != nil {
 		return nil, err
 	}
-	granteeKey := map[string]string{"user": "user", "role": "parent_role"}[parts[2]]
+	granteeKey := map[string]string{"user": "to_user", "role": "to_role"}[parts[2]]
 	if granteeKey == "" {
 		return nil, fmt.Errorf("invalid import id %q: grantee type must be user or role, got %q", d.Id(), parts[2])
 	}
-	if err := d.Set("role", parts[1]); err != nil {
+	if err := d.Set("role_name", parts[1]); err != nil {
 		return nil, err
 	}
 	if err := d.Set(granteeKey, parts[3]); err != nil {

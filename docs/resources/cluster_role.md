@@ -74,8 +74,8 @@ resource "celerdatabyoc_cluster_role_grant" "etl_user" {
   for_each = local.db_conns
 
   db_connection = each.value
-  role          = celerdatabyoc_cluster_role.etl[each.key].role_name
-  user          = "etl_user"
+  role_name     = celerdatabyoc_cluster_role.etl[each.key].role_name
+  to_user       = "etl_user"
 }
 ```
 

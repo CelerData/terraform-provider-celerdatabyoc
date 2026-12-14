@@ -23,29 +23,29 @@ locals {
 # GRANT etl_role TO USER etl_user
 resource "celerdatabyoc_cluster_role_grant" "etl_user" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.etl.role_name
-  user          = celerdatabyoc_cluster_user.etl.user_name
+  role_name     = celerdatabyoc_cluster_role.etl.role_name
+  to_user       = celerdatabyoc_cluster_user.etl.user_name
 }
 
 # GRANT etl_role TO ROLE platform_role
 resource "celerdatabyoc_cluster_role_grant" "etl_platform" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.etl.role_name
-  parent_role   = celerdatabyoc_cluster_role.platform.role_name
+  role_name     = celerdatabyoc_cluster_role.etl.role_name
+  to_role       = celerdatabyoc_cluster_role.platform.role_name
 }
 ```
 
 ## Argument Reference
 
 - `db_connection`: (Map of String, Sensitive) `cluster_id`, `login_user` and `login_password`; see [celerdatabyoc_cluster_role](./cluster_role.md). Every change updates in place; a new `cluster_id` moves the grant to that cluster. See [Changing the cluster](./cluster_role.md#changing-the-cluster) and [Deleting](./cluster_role.md#deleting).
-- `role`: (String, Forces new resource) The role being granted.
-- `user`: (String, Forces new resource) The user that receives the role (host `%`). Exactly one of `user` and `parent_role` is set.
-- `parent_role`: (String, Forces new resource) The role that receives the role. Exactly one of `user` and `parent_role` is set.
+- `role_name`: (String, Forces new resource) The role being granted.
+- `to_user`: (String, Forces new resource) The user that receives the role (`TO USER`, host `%`). Exactly one of `to_user` and `to_role` is set.
+- `to_role`: (String, Forces new resource) The role that receives the role (`TO ROLE`); it inherits the privileges of `role_name`. Exactly one of `to_user` and `to_role` is set.
 - `deletion_policy`: (String) What a destroy does to the role grant: `DELETE` (default) revokes it; `ABANDON` only removes the resource from the Terraform state. See [Deleting](./cluster_role.md#deleting).
 
 ## Attribute Reference
 
-- `id`: The ID of this resource, `<cluster_id>/<role>/user/<user>` or `<cluster_id>/<role>/role/<parent_role>`.
+- `id`: The ID of this resource, `<cluster_id>/<role_name>/user/<to_user>` or `<cluster_id>/<role_name>/role/<to_role>`.
 
 ## Import
 

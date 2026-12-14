@@ -81,10 +81,10 @@ func TestPlanNeverReplacesOnConnectionChange(t *testing.T) {
 	resources := map[string]map[string]cty.Value{
 		"celerdatabyoc_cluster_role": {"role_name": cty.StringVal("analyst")},
 		"celerdatabyoc_cluster_grant": {
-			"role": cty.StringVal("analyst"), "object_type": cty.StringVal("database"),
+			"to_role": cty.StringVal("analyst"), "object_type": cty.StringVal("database"),
 			"object_name": cty.StringVal("sales"), "privileges": strs("SELECT"),
 		},
-		"celerdatabyoc_cluster_role_grant":         {"role": cty.StringVal("analyst"), "user": cty.StringVal("alice")},
+		"celerdatabyoc_cluster_role_grant":         {"role_name": cty.StringVal("analyst"), "to_user": cty.StringVal("alice")},
 		"celerdatabyoc_cluster_user_default_roles": {"user_name": cty.StringVal("alice"), "roles": strs("analyst")},
 		"celerdatabyoc_cluster_user":               {"user_name": cty.StringVal("alice"), "user_password": cty.StringVal("Passw0rd!")},
 	}

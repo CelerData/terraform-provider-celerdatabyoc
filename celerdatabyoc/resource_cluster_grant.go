@@ -27,21 +27,21 @@ func resourceClusterGrant() *schema.Resource {
 		Schema: map[string]*schema.Schema{
 			"db_connection":   connectionSchema(true),
 			deletionPolicyKey: deletionPolicySchema(),
-			"role": {
-				Description:  "Role that receives the privileges. Exactly one of role and user is set.",
+			"to_role": {
+				Description:  "Role that receives the privileges. Exactly one of to_role and to_user is set.",
 				Type:         schema.TypeString,
 				Optional:     true,
 				ForceNew:     true,
 				ValidateFunc: validation.StringIsNotEmpty,
-				ExactlyOneOf: []string{"role", "user"},
+				ExactlyOneOf: []string{"to_role", "to_user"},
 			},
-			"user": {
-				Description:  "User (host '%') that receives the privileges. Exactly one of role and user is set.",
+			"to_user": {
+				Description:  "User (host '%') that receives the privileges. Exactly one of to_role and to_user is set.",
 				Type:         schema.TypeString,
 				Optional:     true,
 				ForceNew:     true,
 				ValidateFunc: validation.StringIsNotEmpty,
-				ExactlyOneOf: []string{"role", "user"},
+				ExactlyOneOf: []string{"to_role", "to_user"},
 			},
 			"object_type": {
 				Description:  "One of system, catalog, database, table, view, materialized_view, function, global_function, warehouse.",
@@ -153,7 +153,7 @@ func (g grantIdentity) id() string {
 // grantIdentityFromData takes the cluster from the connection, else from the ID.
 func grantIdentityFromData(d *schema.ResourceData) (grantIdentity, error) {
 	g := grantIdentity{
-		Grantee: cluster.DatabaseGrantee{Role: d.Get("role").(string), User: d.Get("user").(string)},
+		Grantee: cluster.DatabaseGrantee{Role: d.Get("to_role").(string), User: d.Get("to_user").(string)},
 		Scope: cluster.DatabasePrivilegeScope{
 			ObjectType:      d.Get("object_type").(string),
 			Catalog:         d.Get("catalog").(string),
@@ -308,7 +308,7 @@ func importClusterGrant(_ context.Context, d *schema.ResourceData, _ any) ([]*sc
 		return nil, fmt.Errorf("invalid import id %q: with_grant_option must be true or false", d.Id())
 	}
 	values := map[string]any{
-		granteeType:         parts[2],
+		"to_" + granteeType: parts[2],
 		"object_type":       parts[3],
 		"catalog":           parts[4],
 		"database":          parts[5],

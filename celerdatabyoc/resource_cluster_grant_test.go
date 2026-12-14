@@ -36,7 +36,7 @@ func TestIntersectPrivileges(t *testing.T) {
 func grantConfig() map[string]interface{} {
 	return map[string]interface{}{
 		"db_connection": testConnection(),
-		"role":          "etl",
+		"to_role":       "etl",
 		"object_type":   "table",
 		"database":      "db",
 		"privileges":    []interface{}{"SELECT", "INSERT"},
@@ -93,7 +93,7 @@ func TestClusterGrantUpdateGrantsAndRevokes(t *testing.T) {
 		"db_connection.cluster_id":     "c1",
 		"db_connection.login_user":     "admin",
 		"db_connection.login_password": "pw",
-		"role":                         "etl",
+		"to_role":                      "etl",
 		"object_type":                  "table",
 		"database":                     "db",
 		"with_grant_option":            "false",
@@ -174,9 +174,9 @@ func TestClusterGrantSchema(t *testing.T) {
 		t.Fatalf("InternalValidate: %v", err)
 	}
 	cfg := grantConfig()
-	cfg["user"] = "u"
+	cfg["to_user"] = "u"
 	if diags := r.Validate(terraform.NewResourceConfigRaw(cfg)); !diags.HasError() {
-		t.Fatal("role together with user must be rejected")
+		t.Fatal("to_role together with to_user must be rejected")
 	}
 	// The same privilege spelled two ways is one set element.
 	set := schema.NewSet(privilegeHash, []interface{}{"create_table", "CREATE TABLE"})

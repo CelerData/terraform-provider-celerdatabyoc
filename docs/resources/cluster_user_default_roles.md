@@ -35,15 +35,15 @@ resource "celerdatabyoc_cluster_role" "etl" {
 
 resource "celerdatabyoc_cluster_role_grant" "etl_user" {
   db_connection = local.db_conn
-  role          = celerdatabyoc_cluster_role.etl.role_name
-  user          = celerdatabyoc_cluster_user.etl.user_name
+  role_name     = celerdatabyoc_cluster_role.etl.role_name
+  to_user       = celerdatabyoc_cluster_user.etl.user_name
 }
 
 # SET DEFAULT ROLE etl_role TO etl_user
 resource "celerdatabyoc_cluster_user_default_roles" "etl" {
   db_connection = local.db_conn
-  user_name     = celerdatabyoc_cluster_role_grant.etl_user.user
-  roles         = [celerdatabyoc_cluster_role_grant.etl_user.role]
+  user_name     = celerdatabyoc_cluster_role_grant.etl_user.to_user
+  roles         = [celerdatabyoc_cluster_role_grant.etl_user.role_name]
 }
 ```
 
