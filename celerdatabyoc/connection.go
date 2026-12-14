@@ -18,9 +18,7 @@ const (
 
 var connectionKeys = []string{connectionClusterIDKey, connectionLoginUserKey, connectionLoginPasswordKey}
 
-// connectionSchema is the database connection shared by the database resources:
-// a map with cluster_id, login_user and login_password, usually built once in a
-// local and passed to every resource.
+// connectionSchema is the db_connection map shared by the database resources.
 func connectionSchema(required bool) *schema.Schema {
 	return &schema.Schema{
 		Type:        schema.TypeMap,
@@ -42,9 +40,8 @@ func (c *dbConnection) loginInfo() cluster.DatabaseUserInfo {
 	return cluster.DatabaseUserInfo{UserName: c.LoginUser, Password: c.LoginPassword}
 }
 
-// resolveConnection reads the connection map, falling back to the legacy
-// cluster_id / login_user / login_password attributes of cluster_user. It returns
-// ok=false when neither is present, e.g. right after an import.
+// resolveConnection reads db_connection, or cluster_user's legacy attributes.
+// ok=false when neither is set (e.g. after an import).
 func resolveConnection(d *schema.ResourceData) (*dbConnection, bool, error) {
 	if raw, ok := d.GetOk(connectionKey); ok {
 		m, _ := raw.(map[string]any)
@@ -75,10 +72,8 @@ func resolveConnection(d *schema.ResourceData) (*dbConnection, bool, error) {
 	return &dbConnection{ClusterID: clusterID, LoginUser: user, LoginPassword: password}, true, nil
 }
 
-// previousConnection returns the connection the state held before this update:
-// the old db_connection, or with legacy=true the old cluster_id / login_user /
-// login_password attributes of cluster_user. It returns nil when the state had no
-// connection, e.g. right after an import.
+// previousConnection returns the connection before this update (legacy: also
+// cluster_user's old attributes), or nil if there was none.
 func previousConnection(d *schema.ResourceData, legacy bool) *dbConnection {
 	oldRaw, _ := d.GetChange(connectionKey)
 	m, _ := oldRaw.(map[string]any)
@@ -101,9 +96,7 @@ func previousConnection(d *schema.ResourceData, legacy bool) *dbConnection {
 	return conn
 }
 
-// isAuthError reports a StarRocks login failure (MySQL error 1045), e.g. after the
-// login password was rotated outside Terraform. A missing privilege ("Access
-// denied; you need ...") is not a login failure and must surface as an error.
+// isAuthError reports a login failure (MySQL 1045), not a missing privilege.
 func isAuthError(err error) bool {
 	if err == nil {
 		return false

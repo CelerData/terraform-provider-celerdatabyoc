@@ -5,8 +5,7 @@ import (
 	"strings"
 )
 
-// wrapUnsupported turns the plain "Not Found" an older backend answers for an
-// endpoint it does not have into an error that says what to do about it.
+// wrapUnsupported explains the 404 an older backend returns for a missing endpoint.
 func wrapUnsupported(err error, op string) error {
 	if err == nil {
 		return nil

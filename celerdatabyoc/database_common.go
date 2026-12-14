@@ -16,8 +16,7 @@ import (
 	"terraform-provider-celerdatabyoc/celerdata-sdk/service/cluster"
 )
 
-// databaseAPI returns the cluster API from the provider meta. Unit tests pass a
-// fake cluster.IClusterAPI as the meta directly.
+// databaseAPI returns the cluster API from the meta (tests pass a fake directly).
 func databaseAPI(meta interface{}) cluster.IClusterAPI {
 	if api, ok := meta.(cluster.IClusterAPI); ok {
 		return api
@@ -42,8 +41,7 @@ func deletionPolicySchema() *schema.Schema {
 	}
 }
 
-// backfillDeletionPolicy sets the default in state from older versions, so the
-// upgrade plans no diff after a refresh.
+// backfillDeletionPolicy fills the default into older state, so upgrades plan no diff.
 func backfillDeletionPolicy(d *schema.ResourceData) {
 	if v, _ := d.Get(deletionPolicyKey).(string); v == "" {
 		_ = d.Set(deletionPolicyKey, deletionPolicyDelete)
@@ -54,9 +52,8 @@ func abandonsObject(d *schema.ResourceData) bool {
 	return d.Get(deletionPolicyKey).(string) == deletionPolicyAbandon
 }
 
-// readPrecheck decides whether a Read can query the cluster. skip=true means keep
-// the current state as is: there is no connection yet (after an import) or the
-// cluster is not running. A missing or released cluster clears the ID.
+// readPrecheck: skip=true keeps the state (no connection yet, or cluster not
+// running); a gone cluster clears the ID.
 func readPrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.ResourceData) (*dbConnection, bool, diag.Diagnostics) {
 	backfillDeletionPolicy(d)
 	conn, ok, err := resolveConnection(d)
@@ -81,9 +78,7 @@ func readPrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Resour
 	return conn, false, nil
 }
 
-// readError turns an error of the Read's API call into diagnostics: a login the
-// cluster rejects (rotated password) keeps the state with a warning, so the new
-// password in the configuration can still be applied.
+// readError: a rejected login only warns, so a new password can still be applied.
 func readError(d *schema.ResourceData, conn *dbConnection, err error) diag.Diagnostics {
 	if isAuthError(err) {
 		return skipRefresh("not refreshed: login rejected",
@@ -105,8 +100,7 @@ func writePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Resou
 	return conn, nil
 }
 
-// deletePrecheck resolves the connection for a Delete. skip=true: ABANDON, or the
-// cluster is gone. A cluster that exists but is not running fails the Delete.
+// deletePrecheck: skip=true on ABANDON or a gone cluster; a stopped cluster fails.
 func deletePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.ResourceData) (*dbConnection, bool, diag.Diagnostics) {
 	if abandonsObject(d) {
 		log.Printf("[INFO] deletion_policy is ABANDON: leaving %s in the database", d.Id())
@@ -160,8 +154,7 @@ func decodeID(id string, n int, format string) ([]string, error) {
 	return parts, nil
 }
 
-// lookupCluster fetches a cluster. gone=true means it was deleted (the API answers
-// NotFound) or released.
+// lookupCluster: gone=true if the cluster is not found or released.
 func lookupCluster(ctx context.Context, api cluster.IClusterAPI, clusterID string) (*cluster.Cluster, bool, diag.Diagnostics) {
 	resp, err := api.Get(ctx, &cluster.GetReq{ClusterID: clusterID})
 	if status.Code(err) == codes.NotFound {
@@ -178,29 +171,15 @@ func lookupCluster(ctx context.Context, api cluster.IClusterAPI, clusterID strin
 
 // clusterMove is how a resource moves its object from one cluster to another.
 type clusterMove struct {
-	// what names the object in messages, e.g. "role analyst".
-	what string
-	// create makes the object in the new cluster with the resource's full
-	// configuration.
-	create func(conn *dbConnection) error
-	// remove deletes the object from the old cluster, using the old login.
-	remove func(conn *dbConnection) error
+	what   string                         // for messages, e.g. "role analyst"
+	create func(conn *dbConnection) error // in the new cluster
+	remove func(conn *dbConnection) error // from the old cluster, old login
 }
 
-// moveCluster handles an Update whose connection points at another cluster: the
-// object is created in the new cluster, then removed from the old one on a best-effort
-// basis. A cluster id change never replaces the resource, because an id that is
-// unknown at plan time (the cluster being replaced, or a value read during the
-// apply) cannot be told from an unchanged one, and Terraform rejects a plan that
-// turns an update into a replacement at apply time.
-//
-// moved=false means the cluster did not change (or the state had no connection yet,
-// e.g. after an import) and the caller goes on with its own update. legacy reads the
-// old connection from the legacy attributes of cluster_user as well.
+// moveCluster creates the object in the new cluster, then best-effort removes it
+// from the old one. moved=false: same cluster, the caller continues its update.
 func moveCluster(ctx context.Context, api cluster.IClusterAPI, d *schema.ResourceData, legacy bool, m clusterMove) (bool, diag.Diagnostics) {
-	// Any failure, including the checks, must keep the old state so the next plan
-	// tries the move again: SDKv2 otherwise saves the new configuration to state
-	// even when the Update fails.
+	// Keep the old state on any failure, so the next apply retries.
 	d.Partial(true)
 	oldConn := previousConnection(d, legacy)
 	newConn, ok, err := resolveConnection(d)
@@ -224,9 +203,7 @@ func moveCluster(ctx context.Context, api cluster.IClusterAPI, d *schema.Resourc
 	return true, removeFromOldCluster(ctx, api, oldConn, m)
 }
 
-// removeFromOldCluster removes a moved object from the cluster it left. Failures are
-// warnings: the object already exists in the new cluster, and the old cluster is
-// usually gone anyway (it was replaced), in which case there is nothing to do.
+// removeFromOldCluster only warns on failure; a gone cluster needs nothing.
 func removeFromOldCluster(ctx context.Context, api cluster.IClusterAPI, oldConn *dbConnection, m clusterMove) diag.Diagnostics {
 	leftBehind := func(reason string) diag.Diagnostics {
 		return diag.Diagnostics{{

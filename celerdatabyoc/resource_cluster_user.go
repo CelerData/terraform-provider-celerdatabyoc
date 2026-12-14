@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/md5"
 	"fmt"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"log"
 	"terraform-provider-celerdatabyoc/celerdata-sdk/client"
 	"terraform-provider-celerdatabyoc/celerdata-sdk/service/cluster"
 	"terraform-provider-celerdatabyoc/common"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
 
 func resourceClusterUser() *schema.Resource {
@@ -72,7 +73,7 @@ func resourceClusterUser() *schema.Resource {
 	}
 }
 
-func setToStrings(v interface{}) []string {
+func setToStrings(v any) []string {
 	set, ok := v.(*schema.Set)
 	if !ok || set == nil {
 		return []string{}
@@ -117,7 +118,7 @@ func skipRefresh(summary, detail string) diag.Diagnostics {
 	return diag.Diagnostics{{Severity: diag.Warning, Summary: summary, Detail: detail}}
 }
 
-func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
+func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i any) diag.Diagnostics {
 	backfillDeletionPolicy(data)
 	userName := data.Get("user_name").(string)
 	conn, ok, err := resolveConnection(data)
@@ -165,7 +166,7 @@ func queryDatabaseUser(ctx context.Context, data *schema.ResourceData, i interfa
 	return diag.Diagnostics{}
 }
 
-func createDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
+func createDatabaseUser(ctx context.Context, data *schema.ResourceData, i any) diag.Diagnostics {
 	conn, diags := requireConnection(data)
 	if diags != nil {
 		return diags
@@ -213,7 +214,7 @@ func checkClusterIsRunning(clusterInfo *cluster.Cluster, diagnostics diag.Diagno
 }
 
 func genErrorDiag(clusterId string, err error) diag.Diagnostics {
-	log.Printf("[ERROR] get cluster, error:%s", err.Error())
+	log.Printf("[ERROR] get cluster[%s], error:%s", clusterId, err.Error())
 	return diag.FromErr(err)
 }
 
@@ -250,8 +251,7 @@ func deleteDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 	return diag.Diagnostics{}
 }
 
-// dropDatabaseUser drops the user unless it is already gone: DROP USER fails on a
-// user that does not exist.
+// dropDatabaseUser skips a missing user (DROP USER has no IF EXISTS).
 func dropDatabaseUser(ctx context.Context, clusterApi cluster.IClusterAPI, conn *dbConnection, userName string) error {
 	resp, err := clusterApi.CheckDatabaseUser(ctx, &cluster.CheckDatabaseUserReq{
 		ClusterId:     conn.ClusterID,
@@ -298,8 +298,7 @@ func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 	if !data.HasChange("user_password") {
 		return diag.Diagnostics{}
 	}
-	// On any failure, including the checks, keep the old password in state so the
-	// next plan retries it.
+	// Keep the old password on any failure, so the next apply retries.
 	data.Partial(true)
 	conn, diags := requireConnection(data)
 	if diags != nil {

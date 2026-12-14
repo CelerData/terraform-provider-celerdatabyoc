@@ -13,9 +13,8 @@ import (
 
 const clusterUserDefaultRolesIDFormat = "<cluster_id>/<user_name>"
 
-// resourceClusterUserDefaultRoles manages the roles a user activates at login. It is
-// separate from cluster_user because a default role must already be granted to the
-// user: it depends on both the user and its cluster_role_grant resources.
+// resourceClusterUserDefaultRoles is separate from cluster_user because it must
+// run after the role grants.
 func resourceClusterUserDefaultRoles() *schema.Resource {
 	return &schema.Resource{
 		Description:   "The default roles of a user in the StarRocks database of a cluster: the roles activated when the user logs in.",

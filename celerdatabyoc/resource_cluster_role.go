@@ -87,8 +87,7 @@ func updateClusterRole(ctx context.Context, d *schema.ResourceData, meta interfa
 	return diags
 }
 
-// dropClusterRole drops the role unless it is already gone: DROP ROLE fails on a
-// role that does not exist.
+// dropClusterRole skips a missing role (DROP ROLE has no IF EXISTS).
 func dropClusterRole(ctx context.Context, api cluster.IClusterAPI, conn *dbConnection, d *schema.ResourceData) error {
 	resp, err := api.CheckDatabaseRole(ctx, clusterRoleReq(conn, d))
 	if err != nil {

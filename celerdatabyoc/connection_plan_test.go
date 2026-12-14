@@ -10,9 +10,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
-// planRequiresReplace runs PlanResourceChange the way Terraform does, through the
-// gRPC server, so the raw configuration reaches CustomizeDiff, and reports whether
-// the plan replaces the resource.
+// planRequiresReplace plans through the gRPC server, as Terraform does, and
+// reports whether the plan replaces the resource.
 func planRequiresReplace(t *testing.T, typeName string, prior, config map[string]cty.Value) bool {
 	t.Helper()
 	provider := Provider()
@@ -69,10 +68,8 @@ func connectionVal(clusterID, password cty.Value) cty.Value {
 	})
 }
 
-// No change of the connection replaces a database object: a new login updates in
-// place, and a new or unknown cluster id moves the object in the Update instead.
-// Replacing on an unknown cluster id is not an option: Terraform rejects a final plan
-// that turns the planned update into a replacement once the id is known.
+// No connection change replaces the object; a new or unknown cluster id moves it
+// in the Update.
 func TestPlanNeverReplacesOnConnectionChange(t *testing.T) {
 	strs := func(s ...string) cty.Value {
 		vals := make([]cty.Value, len(s))

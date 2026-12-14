@@ -449,8 +449,7 @@ type CheckDatabaseUserReq struct {
 type CheckDatabaseUserResp struct {
 	Exist        bool     `json:"exist" mapstructure:"exist"`
 	DefaultRoles []string `json:"default_roles" mapstructure:"default_roles"`
-	// DefaultRolesKnown is false when the backend could not read the default roles,
-	// or is too old to report them.
+	// DefaultRolesKnown is false when the backend could not read them.
 	DefaultRolesKnown bool `json:"default_roles_known" mapstructure:"default_roles_known"`
 }
 
@@ -1421,8 +1420,7 @@ type DatabaseGrantee struct {
 	User string `json:"user,omitempty" mapstructure:"user"`
 }
 
-// DatabasePrivilegeScope identifies one grant record. An empty ObjectName means
-// every object of the type.
+// DatabasePrivilegeScope is one grant record; empty ObjectName means all objects.
 type DatabasePrivilegeScope struct {
 	ObjectType      string `json:"object_type" mapstructure:"object_type"`
 	Catalog         string `json:"catalog,omitempty" mapstructure:"catalog"`

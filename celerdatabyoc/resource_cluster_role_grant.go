@@ -116,8 +116,7 @@ func updateClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta in
 	return diags
 }
 
-// revokeClusterRoleGrant revokes the role unless the grant is already gone, e.g.
-// because the role or the grantee was dropped outside Terraform.
+// revokeClusterRoleGrant skips a grant that is already gone.
 func revokeClusterRoleGrant(ctx context.Context, api cluster.IClusterAPI, conn *dbConnection, d *schema.ResourceData) error {
 	resp, err := api.CheckDatabaseRoleGrant(ctx, roleGrantReq(conn, d))
 	if err != nil {

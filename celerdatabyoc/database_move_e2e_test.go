@@ -16,9 +16,8 @@ import (
 	"terraform-provider-celerdatabyoc/celerdata-sdk/service/cluster"
 )
 
-// moveE2EConfig feeds the role's cluster id from terraform_data, whose output is
-// unknown at plan time whenever it is replaced (triggers_replace changes): the same
-// shape as a cluster being replaced, or a cluster id read during the apply.
+// moveE2EConfig takes the cluster id from terraform_data, which is unknown at plan
+// time whenever trigger changes, like a cluster being replaced.
 func moveE2EConfig(clusterID, trigger string) string {
 	return fmt.Sprintf(`
 resource "terraform_data" "cluster" {
@@ -37,9 +36,8 @@ resource "celerdatabyoc_cluster_role" "r" {
 `, clusterID, trigger)
 }
 
-// TestMoveE2E runs real Terraform: a cluster id that is unknown at plan time must
-// plan an in-place update (not a replacement Terraform would reject once the id is
-// known), move the role when the id changes, and do nothing when it does not.
+// TestMoveE2E: with real Terraform, an unknown cluster id plans an in-place update
+// that moves the role only if the id really changed.
 func TestMoveE2E(t *testing.T) {
 	if _, err := exec.LookPath("terraform"); err != nil {
 		t.Skip("terraform binary not found")

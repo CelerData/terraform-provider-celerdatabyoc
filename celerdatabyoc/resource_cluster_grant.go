@@ -15,10 +15,8 @@ import (
 
 const clusterGrantIDFormat = "<cluster_id>/<role|user>/<grantee>/<object_type>/<catalog>/<database>/<object_name>/<with_grant_option>"
 
-// resourceClusterGrant manages the privileges of one SHOW GRANTS record: one grantee,
-// one object (or all objects of a type) and one grant option. It is non-authoritative:
-// only the declared privileges are granted, read back and revoked. Object types and
-// privilege names are validated by the backend.
+// resourceClusterGrant manages the declared privileges (non-authoritative) of one
+// grantee on one object.
 func resourceClusterGrant() *schema.Resource {
 	return &schema.Resource{
 		Description:   "Privileges granted to a role or user on one object, or on all objects of a type, in the StarRocks database of a cluster.",
@@ -92,8 +90,7 @@ func resourceClusterGrant() *schema.Resource {
 	}
 }
 
-// normalizePrivilege mirrors the backend's canonical form: upper case, single
-// spaces, underscores as spaces.
+// normalizePrivilege mirrors the backend: upper case, single spaces, "_" as space.
 func normalizePrivilege(p string) string {
 	return strings.Join(strings.Fields(strings.ToUpper(strings.ReplaceAll(p, "_", " "))), " ")
 }
@@ -110,8 +107,7 @@ func normalizedSet(privileges []string) map[string]bool {
 	return set
 }
 
-// privilegeDiff returns the privileges of newList missing from oldList and those of
-// oldList missing from newList, compared in normalized form.
+// privilegeDiff returns (added, removed), compared normalized.
 func privilegeDiff(oldList, newList []string) (added, removed []string) {
 	oldSet, newSet := normalizedSet(oldList), normalizedSet(newList)
 	for _, p := range newList {
@@ -127,8 +123,7 @@ func privilegeDiff(oldList, newList []string) (added, removed []string) {
 	return added, removed
 }
 
-// intersectPrivileges returns the declared privileges that are actually granted,
-// keeping the declared spelling so the state matches the configuration.
+// intersectPrivileges keeps the granted ones, in the declared spelling.
 func intersectPrivileges(declared, actual []string) []string {
 	actualSet := normalizedSet(actual)
 	var result []string
@@ -155,8 +150,7 @@ func (g grantIdentity) id() string {
 		g.Scope.Database, g.Scope.ObjectName, strconv.FormatBool(g.Scope.WithGrantOption))
 }
 
-// grantIdentityFromData reads the grant record from the resource data. The cluster
-// comes from the connection, or from the ID while there is no connection yet.
+// grantIdentityFromData takes the cluster from the connection, else from the ID.
 func grantIdentityFromData(d *schema.ResourceData) (grantIdentity, error) {
 	g := grantIdentity{
 		Grantee: cluster.DatabaseGrantee{Role: d.Get("role").(string), User: d.Get("user").(string)},
@@ -262,8 +256,7 @@ func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 	if !d.HasChange("privileges") {
 		return nil
 	}
-	// On any failure, including the checks, keep the old privileges in state: a
-	// revoke that failed must still be planned next time, and a re-grant is idempotent.
+	// Keep the old privileges on any failure, so a failed revoke is retried.
 	d.Partial(true)
 	conn, diags := writePrecheck(ctx, api, d)
 	if diags != nil {
@@ -294,8 +287,7 @@ func deleteClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	// The backend revokes only what is still granted, so privileges, grantees or
-	// objects removed outside Terraform do not fail the delete.
+	// Idempotent: the backend revokes only what is still granted.
 	if err := api.RevokeDatabasePrivileges(ctx, grantReq(conn, g, setToStrings(d.Get("privileges")))); err != nil {
 		return diag.Errorf("failed to revoke privileges: %s", err.Error())
 	}
