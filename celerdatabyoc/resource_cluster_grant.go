@@ -95,7 +95,7 @@ func normalizePrivilege(p string) string {
 	return strings.Join(strings.Fields(strings.ToUpper(strings.ReplaceAll(p, "_", " "))), " ")
 }
 
-func privilegeHash(v interface{}) int {
+func privilegeHash(v any) int {
 	return schema.HashString(normalizePrivilege(v.(string)))
 }
 
@@ -188,7 +188,7 @@ func grantReq(conn *dbConnection, g grantIdentity, privileges []string) *cluster
 	}
 }
 
-func createClusterGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func createClusterGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, diags := writePrecheck(ctx, api, d)
 	if diags != nil {
@@ -205,7 +205,7 @@ func createClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 	return nil
 }
 
-func readClusterGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func readClusterGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := readPrecheck(ctx, api, d)
 	if skip {
@@ -230,7 +230,7 @@ func readClusterGrant(ctx context.Context, d *schema.ResourceData, meta interfac
 	return nil
 }
 
-func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	g, err := grantIdentityFromData(d)
 	if err != nil {
@@ -277,7 +277,7 @@ func updateClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 	return nil
 }
 
-func deleteClusterGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func deleteClusterGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := deletePrecheck(ctx, api, d)
 	if skip || diags != nil {
@@ -294,7 +294,7 @@ func deleteClusterGrant(ctx context.Context, d *schema.ResourceData, meta interf
 	return nil
 }
 
-func importClusterGrant(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
+func importClusterGrant(_ context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
 	parts, err := decodeID(d.Id(), 8, clusterGrantIDFormat)
 	if err != nil {
 		return nil, err
@@ -307,7 +307,7 @@ func importClusterGrant(_ context.Context, d *schema.ResourceData, _ interface{}
 	if err != nil {
 		return nil, fmt.Errorf("invalid import id %q: with_grant_option must be true or false", d.Id())
 	}
-	values := map[string]interface{}{
+	values := map[string]any{
 		granteeType:         parts[2],
 		"object_type":       parts[3],
 		"catalog":           parts[4],

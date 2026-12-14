@@ -73,7 +73,7 @@ func roleGrantID(clusterID, role string, g cluster.DatabaseGrantee) string {
 	return encodeID(clusterID, role, "role", g.Role)
 }
 
-func createClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func createClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, diags := writePrecheck(ctx, api, d)
 	if diags != nil {
@@ -86,7 +86,7 @@ func createClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta in
 	return nil
 }
 
-func readClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func readClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := readPrecheck(ctx, api, d)
 	if skip {
@@ -103,7 +103,7 @@ func readClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta inte
 }
 
 // updateClusterRoleGrant moves the grant to a new cluster; a new login alone needs no call.
-func updateClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func updateClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
 		what:   "grant of role " + d.Get("role").(string),
@@ -128,7 +128,7 @@ func revokeClusterRoleGrant(ctx context.Context, api cluster.IClusterAPI, conn *
 	return api.RevokeDatabaseRole(ctx, roleGrantReq(conn, d))
 }
 
-func deleteClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func deleteClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := deletePrecheck(ctx, api, d)
 	if skip || diags != nil {
@@ -140,7 +140,7 @@ func deleteClusterRoleGrant(ctx context.Context, d *schema.ResourceData, meta in
 	return nil
 }
 
-func importClusterRoleGrant(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
+func importClusterRoleGrant(_ context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
 	parts, err := decodeID(d.Id(), 4, clusterRoleGrantIDFormat)
 	if err != nil {
 		return nil, err

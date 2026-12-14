@@ -44,7 +44,7 @@ func clusterRoleReq(conn *dbConnection, d *schema.ResourceData) *cluster.Databas
 	}
 }
 
-func createClusterRole(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func createClusterRole(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, diags := writePrecheck(ctx, api, d)
 	if diags != nil {
@@ -57,7 +57,7 @@ func createClusterRole(ctx context.Context, d *schema.ResourceData, meta interfa
 	return nil
 }
 
-func readClusterRole(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func readClusterRole(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := readPrecheck(ctx, api, d)
 	if skip {
@@ -74,7 +74,7 @@ func readClusterRole(ctx context.Context, d *schema.ResourceData, meta interface
 }
 
 // updateClusterRole moves the role to a new cluster; a new login alone needs no call.
-func updateClusterRole(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func updateClusterRole(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
 		what:   "role " + d.Get("role_name").(string),
@@ -99,7 +99,7 @@ func dropClusterRole(ctx context.Context, api cluster.IClusterAPI, conn *dbConne
 	return api.DropDatabaseRole(ctx, clusterRoleReq(conn, d))
 }
 
-func deleteClusterRole(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func deleteClusterRole(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := deletePrecheck(ctx, api, d)
 	if skip || diags != nil {
@@ -111,7 +111,7 @@ func deleteClusterRole(ctx context.Context, d *schema.ResourceData, meta interfa
 	return nil
 }
 
-func importClusterRole(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
+func importClusterRole(_ context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
 	parts, err := decodeID(d.Id(), 2, clusterRoleIDFormat)
 	if err != nil {
 		return nil, err

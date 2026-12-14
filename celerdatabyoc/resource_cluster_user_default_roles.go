@@ -55,7 +55,7 @@ func defaultRolesReq(conn *dbConnection, d *schema.ResourceData, roles []string)
 	}
 }
 
-func setClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func setClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, diags := writePrecheck(ctx, api, d)
 	if diags != nil {
@@ -68,7 +68,7 @@ func setClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, met
 	return nil
 }
 
-func readClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func readClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := readPrecheck(ctx, api, d)
 	if skip {
@@ -97,7 +97,7 @@ func readClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, me
 	return nil
 }
 
-func updateClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func updateClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	userName := d.Get("user_name").(string)
 	moved, diags := moveCluster(ctx, api, d, false, clusterMove{
@@ -142,7 +142,7 @@ func resetDefaultRoles(ctx context.Context, api cluster.IClusterAPI, conn *dbCon
 	return api.SetDatabaseUserDefaultRoles(ctx, defaultRolesReq(conn, d, []string{}))
 }
 
-func deleteClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics {
+func deleteClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	api := databaseAPI(meta)
 	conn, skip, diags := deletePrecheck(ctx, api, d)
 	if skip || diags != nil {
@@ -154,7 +154,7 @@ func deleteClusterUserDefaultRoles(ctx context.Context, d *schema.ResourceData, 
 	return nil
 }
 
-func importClusterUserDefaultRoles(_ context.Context, d *schema.ResourceData, _ interface{}) ([]*schema.ResourceData, error) {
+func importClusterUserDefaultRoles(_ context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
 	parts, err := decodeID(d.Id(), 2, clusterUserDefaultRolesIDFormat)
 	if err != nil {
 		return nil, err

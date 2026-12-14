@@ -237,7 +237,7 @@ func genDatabaseUserId(clusterId string, userName string) string {
 	return id
 }
 
-func deleteDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
+func deleteDatabaseUser(ctx context.Context, data *schema.ResourceData, i any) diag.Diagnostics {
 	clusterApi := databaseAPI(i)
 	conn, skip, diags := deletePrecheck(ctx, clusterApi, data)
 	if skip || diags != nil {
@@ -272,7 +272,7 @@ func dropDatabaseUser(ctx context.Context, clusterApi cluster.IClusterAPI, conn 
 	return err
 }
 
-func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interface{}) diag.Diagnostics {
+func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i any) diag.Diagnostics {
 	clusterApi := databaseAPI(i)
 	userName := data.Get("user_name").(string)
 	moved, diags := moveCluster(ctx, clusterApi, data, true, clusterMove{
@@ -324,7 +324,7 @@ func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i interf
 	return diag.Diagnostics{}
 }
 
-func getApiClient(i interface{}) cluster.IClusterAPI {
+func getApiClient(i any) cluster.IClusterAPI {
 	c := i.(*client.CelerdataClient)
 	return cluster.NewClustersAPI(c)
 }
