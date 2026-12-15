@@ -68,7 +68,7 @@ func resourceClusterUser() *schema.Resource {
 			},
 		},
 		Importer: &schema.ResourceImporter{
-			StateContext: schema.ImportStatePassthroughContext,
+			StateContext: importClusterUser,
 		},
 	}
 }
@@ -231,6 +231,46 @@ func checkIsClusterExist(clusterInfo *cluster.Cluster, clusterId string) (diag.D
 	return diagnostics, false
 }
 
+const clusterUserIDFormat = "<cluster_id>/<user_name>"
+
+// importClusterUser takes <cluster_id>/<user_name>. The state keeps the ID
+// format that create and read set, so imported and created users match.
+func importClusterUser(_ context.Context, d *schema.ResourceData, _ any) ([]*schema.ResourceData, error) {
+	parts, err := decodeID(d.Id(), 2, clusterUserIDFormat)
+	if err != nil {
+		return nil, err
+	}
+	if parts[0] == "" || parts[1] == "" {
+		return nil, fmt.Errorf("invalid import id %q, expected %s", d.Id(), clusterUserIDFormat)
+	}
+	if err := d.Set("user_name", parts[1]); err != nil {
+		return nil, err
+	}
+	d.SetId(genDatabaseUserId(parts[0], parts[1]))
+	return []*schema.ResourceData{d}, nil
+}
+
+// requireImportedUser fails unless the imported user exists in the cluster.
+func requireImportedUser(ctx context.Context, clusterApi cluster.IClusterAPI, conn *dbConnection, userName string) diag.Diagnostics {
+	resp, err := clusterApi.CheckDatabaseUser(ctx, &cluster.CheckDatabaseUserReq{
+		ClusterId:     conn.ClusterID,
+		UserInfo:      cluster.DatabaseUserInfo{UserName: userName},
+		LoginUserInfo: conn.loginInfo(),
+	})
+	if err != nil {
+		return diag.Errorf("Failed to query user %s info. errMsg:%s", userName, err.Error())
+	}
+	if resp.Exist {
+		return nil
+	}
+	return diag.Diagnostics{{
+		Severity: diag.Error,
+		Summary:  fmt.Sprintf("imported user %s not found; run terraform state rm and import it again", userName),
+		Detail: fmt.Sprintf("user %s does not exist in cluster %s. Check the user name in the import ID and the cluster_id in the configuration, "+
+			"then run `terraform state rm` on this resource and import it again.", userName, conn.ClusterID),
+	}}
+}
+
 func genDatabaseUserId(clusterId string, userName string) string {
 	key := fmt.Sprintf("%s-%s", clusterId, userName)
 	id := fmt.Sprintf("%x", md5.Sum([]byte(key)))
@@ -306,6 +346,13 @@ func updateDatabaseUser(ctx context.Context, data *schema.ResourceData, i any) d
 	}
 	if diags := requireRunningCluster(ctx, clusterApi, conn.ClusterID); diags != nil {
 		return diags
+	}
+	// No connection in the old state: the first apply after an import. A wrong
+	// import ID would otherwise fail the password change on every apply.
+	if previousConnection(data, true) == nil {
+		if diags := requireImportedUser(ctx, clusterApi, conn, userName); diags != nil {
+			return diags
+		}
 	}
 
 	_, err := clusterApi.ResetDatabaseUserPassword(ctx, &cluster.ResetDatabaseUserPasswordReq{

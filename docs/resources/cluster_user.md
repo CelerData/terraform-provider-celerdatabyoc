@@ -66,7 +66,17 @@ Set either `db_connection` or all of `cluster_id`, `login_user` and `login_passw
 
 This resource exports the following attribute:
 
-- `id`: The ID of this resource.
+- `id`: The ID of this resource. It is not the import ID; import with `<cluster_id>/<user_name>`.
+
+## Import
+
+```shell
+terraform import celerdatabyoc_cluster_user.etl <cluster_id>/etl_user
+```
+
+The user must already exist. Names are URL path-escaped in the ID (for example `/` is `%2F`). After the import, add `db_connection` (or the deprecated `cluster_id`, `login_user` and `login_password`) and `user_password` to the configuration; until it is applied the resource is not refreshed. Use the same cluster in the import ID and in the configuration: the configured one is used.
+
+The first apply checks that the user exists in the configured cluster and sets its password to `user_password`. If the user is not found, run `terraform state rm` on the resource, fix the import ID or the configuration, and import it again.
 
 ## Notes
 
