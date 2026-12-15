@@ -119,8 +119,8 @@ func deletePrecheck(ctx context.Context, api cluster.IClusterAPI, d *schema.Reso
 			Severity: diag.Error,
 			Summary:  "cluster not in \"running\" state",
 			Detail: fmt.Sprintf("cannot delete %s: cluster %s is %s, and database objects can only be removed from a running cluster. "+
-				"Resume the cluster and apply again; or, to stop managing the object without removing it, replace its resource block "+
-				"with a `removed` block with `lifecycle { destroy = false }` (Terraform 1.7+) or run `terraform state rm`. "+
+				"Resume the cluster and apply again. To stop managing the object without removing it, run `terraform state rm`, "+
+				"or, with Terraform 1.7 or later, replace its resource block with a `removed` block containing `lifecycle { destroy = false }`. "+
 				"Setting deletion_policy = \"ABANDON\" in advance avoids this.",
 				d.Id(), conn.ClusterID, c.ClusterState),
 		}}
