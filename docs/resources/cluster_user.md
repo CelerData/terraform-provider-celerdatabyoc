@@ -14,6 +14,8 @@ Note that you can create a database user for a cluster only when the cluster is 
 
 Also, you will need to provide a database user (for example, the user `admin`) who has permission to create database users.
 
+Creating, updating or deleting it needs the **Edit cluster** privilege on the cluster; see [Database users, roles and grants](../index.md#database-users-roles-and-grants).
+
 ## Example Usage
 
 ```terraform

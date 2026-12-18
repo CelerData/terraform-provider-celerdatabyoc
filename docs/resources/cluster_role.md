@@ -11,6 +11,8 @@ Creates a role in the database of a CelerData cluster. Grant privileges to the r
 
 The cluster must be in the **Running** state when the role is created or destroyed. If the cluster is not running, you can resume it by following the instructions provided in [Resume or suspend a cluster](../guides/resume_suspend_cluster.md).
 
+Creating, updating or deleting it needs the **Edit cluster** privilege on the cluster; see [Database users, roles and grants](../index.md#database-users-roles-and-grants).
+
 ## Example Usage
 
 Every database resource takes the same `db_connection`, so define it once in a local:

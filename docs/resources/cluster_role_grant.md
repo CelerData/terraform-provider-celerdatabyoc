@@ -7,7 +7,7 @@ description: |-
 
 # celerdatabyoc_cluster_role_grant
 
-Grants a role to a database user (`GRANT role TO USER`) or to another role (`GRANT role TO ROLE`) in a CelerData cluster. The cluster must be in the **Running** state.
+Grants a role to a database user (`GRANT role TO USER`) or to another role (`GRANT role TO ROLE`) in a CelerData cluster. The cluster must be in the **Running** state. Creating, updating or deleting it needs the **Edit cluster** privilege on the cluster; see [Database users, roles and grants](../index.md#database-users-roles-and-grants).
 
 ## Example Usage
 

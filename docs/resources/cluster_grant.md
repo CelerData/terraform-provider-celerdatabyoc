@@ -7,7 +7,7 @@ description: |-
 
 # celerdatabyoc_cluster_grant
 
-Grants privileges to a role or a user on one object, or on all objects of a type, in the database of a CelerData cluster. The cluster must be in the **Running** state.
+Grants privileges to a role or a user on one object, or on all objects of a type, in the database of a CelerData cluster. The cluster must be in the **Running** state. Creating, updating or deleting it needs the **Edit cluster** privilege on the cluster; see [Database users, roles and grants](../index.md#database-users-roles-and-grants).
 
 One resource manages one grant record: one grantee, one object (or all objects of the type) and one `with_grant_option` value. Use `for_each` for several objects.
 

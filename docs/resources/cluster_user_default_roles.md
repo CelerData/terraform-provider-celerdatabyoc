@@ -7,7 +7,7 @@ description: |-
 
 # celerdatabyoc_cluster_user_default_roles
 
-Sets the default roles of a database user in a CelerData cluster (`SET DEFAULT ROLE`): the roles activated when the user logs in. The cluster must be in the **Running** state.
+Sets the default roles of a database user in a CelerData cluster (`SET DEFAULT ROLE`): the roles activated when the user logs in. The cluster must be in the **Running** state. Creating, updating or deleting it needs the **Edit cluster** privilege on the cluster; see [Database users, roles and grants](../index.md#database-users-roles-and-grants).
 
 A default role must already be granted to the user. Reference the [celerdatabyoc_cluster_role_grant](./cluster_role_grant.md) resources that grant the roles, so Terraform creates the grants first.
 

@@ -74,3 +74,10 @@ Cluster deployments require the cloud settings management privilege.
 - If you use service accounts for authentication, make sure that you have [assigned the privilege](https://docs.celerdata.com/BYOC/docs/security/service_accounts/#assign-roles-to-a-service-account) to the service account used for the cluster deployments through Terraform.
 
 See [Privileges](https://docs.celerdata.com/BYOC/docs/security/cloud_access_control/cloud_access_control_overview/#privileges) for more information.
+
+### Database users, roles and grants
+
+The resources that manage objects in the database of a cluster, [celerdatabyoc_cluster_user](./resources/cluster_user.md), [celerdatabyoc_cluster_user_default_roles](./resources/cluster_user_default_roles.md), [celerdatabyoc_cluster_role](./resources/cluster_role.md), [celerdatabyoc_cluster_role_grant](./resources/cluster_role_grant.md) and [celerdatabyoc_cluster_grant](./resources/cluster_grant.md), are checked at two levels:
+
+- In CelerData Cloud, the application key or service account needs the **Edit cluster** privilege on the cluster to create, update or delete them, and the **View cluster** privilege to read them during refresh, plan and import.
+- In the database, the `login_user` of `db_connection` needs the StarRocks privileges for the statements the resource runs. The `admin` user of the cluster has them.
