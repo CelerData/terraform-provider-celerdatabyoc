@@ -447,7 +447,10 @@ type CheckDatabaseUserReq struct {
 }
 
 type CheckDatabaseUserResp struct {
-	Exist bool `json:"exist" mapstructure:"exist"`
+	Exist        bool     `json:"exist" mapstructure:"exist"`
+	DefaultRoles []string `json:"default_roles" mapstructure:"default_roles"`
+	// DefaultRolesKnown is false when the backend could not read them.
+	DefaultRolesKnown bool `json:"default_roles_known" mapstructure:"default_roles_known"`
 }
 
 type CreateDatabaseUserReq struct {
@@ -1409,4 +1412,60 @@ type GetMaintenanceWindowResp struct {
 
 type ListMaintenanceWindowsResp struct {
 	Windows []*MaintenanceWindow `json:"windows" mapstructure:"windows"`
+}
+
+// DatabaseGrantee is the role or user a privilege or role is granted to; exactly one is set.
+type DatabaseGrantee struct {
+	Role string `json:"role,omitempty" mapstructure:"role"`
+	User string `json:"user,omitempty" mapstructure:"user"`
+}
+
+// DatabasePrivilegeScope is one grant record; empty ObjectName means all objects.
+type DatabasePrivilegeScope struct {
+	ObjectType      string `json:"object_type" mapstructure:"object_type"`
+	Catalog         string `json:"catalog,omitempty" mapstructure:"catalog"`
+	Database        string `json:"database,omitempty" mapstructure:"database"`
+	ObjectName      string `json:"object_name,omitempty" mapstructure:"object_name"`
+	WithGrantOption bool   `json:"with_grant_option" mapstructure:"with_grant_option"`
+}
+
+type DatabaseRoleReq struct {
+	ClusterId     string           `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo `json:"login_user_info" mapstructure:"login_user_info"`
+	RoleName      string           `json:"role_name" mapstructure:"role_name"`
+}
+
+type DatabasePrivilegesReq struct {
+	ClusterId     string                 `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo       `json:"login_user_info" mapstructure:"login_user_info"`
+	Grantee       DatabaseGrantee        `json:"grantee" mapstructure:"grantee"`
+	Scope         DatabasePrivilegeScope `json:"scope" mapstructure:"scope"`
+	Privileges    []string               `json:"privileges,omitempty" mapstructure:"privileges"`
+}
+
+type DatabaseRoleGrantReq struct {
+	ClusterId     string           `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo `json:"login_user_info" mapstructure:"login_user_info"`
+	RoleName      string           `json:"role_name" mapstructure:"role_name"`
+	Grantee       DatabaseGrantee  `json:"grantee" mapstructure:"grantee"`
+}
+
+type SetDatabaseUserDefaultRolesReq struct {
+	ClusterId     string           `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo `json:"login_user_info" mapstructure:"login_user_info"`
+	UserName      string           `json:"user_name" mapstructure:"user_name"`
+	Roles         []string         `json:"roles" mapstructure:"roles"`
+}
+
+type DatabaseOpResp struct {
+	Code   int32  `json:"code" mapstructure:"code"`
+	ErrMsg string `json:"err_msg" mapstructure:"err_msg"`
+}
+
+type DatabaseExistResp struct {
+	Exist bool `json:"exist" mapstructure:"exist"`
+}
+
+type GetDatabasePrivilegesResp struct {
+	Privileges []string `json:"privileges" mapstructure:"privileges"`
 }

@@ -33,6 +33,16 @@ type IClusterAPI interface {
 	CreateDatabaseUser(ctx context.Context, req *CreateDatabaseUserReq) (*CreateDatabaseUserResp, error)
 	ResetDatabaseUserPassword(ctx context.Context, req *ResetDatabaseUserPasswordReq) (*ResetDatabaseUserPasswordResp, error)
 	DropDatabaseUser(ctx context.Context, req *DropDatabaseUserReq) (*DropDatabaseUserResp, error)
+	CreateDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error
+	DropDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error
+	CheckDatabaseRole(ctx context.Context, req *DatabaseRoleReq) (*DatabaseExistResp, error)
+	GrantDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error
+	RevokeDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error
+	GetDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) (*GetDatabasePrivilegesResp, error)
+	GrantDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error
+	RevokeDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error
+	CheckDatabaseRoleGrant(ctx context.Context, req *DatabaseRoleGrantReq) (*DatabaseExistResp, error)
+	SetDatabaseUserDefaultRoles(ctx context.Context, req *SetDatabaseUserDefaultRolesReq) error
 
 	GetClusterInfraActionState(ctx context.Context, req *GetClusterInfraActionStateReq) (*GetClusterInfraActionStateResp, error)
 	UpsertClusterSSLCert(ctx context.Context, req *UpsertClusterSSLCertReq) error
@@ -913,4 +923,61 @@ func (c *clusterAPI) UpdateMaintenanceWindow(ctx context.Context, clusterId, win
 
 func (c *clusterAPI) DeleteMaintenanceWindow(ctx context.Context, clusterId, windowId string) error {
 	return c.cli.Delete(ctx, c.maintenanceWindowPath(clusterId, windowId), nil, nil)
+}
+
+func (c *clusterAPI) postDatabase(ctx context.Context, op, path string, req, resp any) error {
+	return wrapUnsupported(c.cli.Post(ctx, fmt.Sprintf("/api/%s/database/%s", c.apiVersion, path), req, resp), op)
+}
+
+func (c *clusterAPI) CreateDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error {
+	return c.postDatabase(ctx, "creating a database role", "roles", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) DropDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error {
+	return c.postDatabase(ctx, "dropping a database role", "roles/drop", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) CheckDatabaseRole(ctx context.Context, req *DatabaseRoleReq) (*DatabaseExistResp, error) {
+	resp := &DatabaseExistResp{}
+	if err := c.postDatabase(ctx, "reading a database role", "roles/info", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) GrantDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error {
+	return c.postDatabase(ctx, "granting database privileges", "grants", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) RevokeDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error {
+	return c.postDatabase(ctx, "revoking database privileges", "grants/revoke", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) GetDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) (*GetDatabasePrivilegesResp, error) {
+	resp := &GetDatabasePrivilegesResp{}
+	if err := c.postDatabase(ctx, "reading database privileges", "grants/info", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) GrantDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error {
+	return c.postDatabase(ctx, "granting a database role", "role-grants", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) RevokeDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error {
+	return c.postDatabase(ctx, "revoking a database role", "role-grants/revoke", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) CheckDatabaseRoleGrant(ctx context.Context, req *DatabaseRoleGrantReq) (*DatabaseExistResp, error) {
+	resp := &DatabaseExistResp{}
+	if err := c.postDatabase(ctx, "reading a database role grant", "role-grants/info", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) SetDatabaseUserDefaultRoles(ctx context.Context, req *SetDatabaseUserDefaultRolesReq) error {
+	err := c.cli.Put(ctx, fmt.Sprintf("/api/%s/database/users/default-roles", c.apiVersion), req, &DatabaseOpResp{})
+	return wrapUnsupported(err, "setting database user default roles")
 }
