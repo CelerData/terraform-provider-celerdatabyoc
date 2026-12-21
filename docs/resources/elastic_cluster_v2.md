@@ -205,11 +205,11 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
     - `compute_node_count`: (Optional) The number of compute nodes in the cluster. Valid values: any non-zero positive integer. Default value: `3`. While `auto_scaling_policy` is active, this is the declared (initial) count only: the autoscaler owns the live count, Terraform does not report its moves as drift, and changing this value is saved in state without resizing the warehouse (a warning is shown). The saved value is applied when `auto_scaling_policy` is removed. Changing `min_size`/`max_size` does not resize the warehouse either: the autoscaler only resizes when a policy item fires, and the bounds limit how far it moves. While a scheduled scaling policy is enabled, the backend's resizes are likewise not reported as drift. Removing `auto_scaling_policy` resizes the warehouse back to this value in the same apply, unless a scheduled scaling policy is enabled.
     - `effective_compute_node_count`: (Read-only) The live number of compute nodes as reported by CelerData. It differs from `compute_node_count` while auto scaling or scheduled scaling has resized the warehouse.
 
-    - `compute_node_volume_config`: The compute nodes volume configuration.
+    - `compute_node_volume_config`: The compute nodes volume configuration. For the limits, see [Disk size, IOPS, and throughput](#disk-size-iops-and-throughput).
         - `vol_number`: The number of disks for each compute node. Valid values: [1,16]. Default value: `2`.
-        - `vol_size`: The size per disk for each compute node. Unit: GB. Default value: `100`. You can only increase the value of this parameter.
-        - `iops`: (Available only for AWS) Disk IOPS.
-        - `throughput`: (Available only for AWS) Disk throughput.
+        - `vol_size`: The size per disk for each compute node. Unit: GB. Default value: `100`. Maximum value: `65536` for AWS-based clusters, `16000` for Azure-based and GCP-based clusters. You can only increase the value of this parameter. Changing only this argument leaves the disk IOPS and throughput unchanged.
+        - `iops`: (Available only for AWS) The IOPS of each disk. Valid values: `3000` to `80000`, and at most 500 IOPS per GB of `vol_size`.
+        - `throughput`: (Available only for AWS) The throughput of each disk. Unit: MiB/s. Valid values: `125` to `2000`, and at most 0.25 MiB/s per IOPS.
           ~> You can use the `vol_number` and `vol_size` arguments to specify the disk space. The total disk space provisioned to a compute node is equal to `vol_number` * `vol_size`.
     - `compute_node_configs`: The static configuration items you want to customize for the compute nodes in the warehouse.
     - `resource_tags`: The tags to be attached to the warehouse (Please note that resource_tags is a concept in ClelerData. For AWS and Azure, it will be added as a tag to the corresponding resources. For GCP Cloud, it will be added as a label to the corresponding GCP resources).
@@ -253,10 +253,10 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
 
 - `coordinator_node_count`: The number of coordinator nodes in the cluster. Valid values: `1`, `3`, `5`, and `6` through `11`. Default value: `1`. Coordinator nodes beyond 5 are deployed as observer nodes. If you want to enable Multi-AZ Deployment (supported on AWS and GCP), you must deploy at least 3 Coordinator Nodes, that is, `coordinator_node_count` must be greater or equal to `3`.
 
-- `coordinator_node_volume_config`: The coordinator nodes volume configuration.
-    - `vol_size`: The size per disk for each coordinator node. Unit: GB. Default value: `150`. You can only increase the value of this parameter.
-    - `iops`: (Available only for AWS) Disk IOPS.
-    - `throughput`: (Available only for AWS) Disk throughput.
+- `coordinator_node_volume_config`: The coordinator nodes volume configuration. For the limits, see [Disk size, IOPS, and throughput](#disk-size-iops-and-throughput).
+    - `vol_size`: The size per disk for each coordinator node. Unit: GB. Default value: `150`. Maximum value: `65536` for AWS-based clusters, `16000` for Azure-based and GCP-based clusters. You can only increase the value of this parameter. Changing only this argument leaves the disk IOPS and throughput unchanged.
+    - `iops`: (Available only for AWS) The IOPS of each disk. Valid values: `3000` to `80000`, and at most 500 IOPS per GB of `vol_size`.
+    - `throughput`: (Available only for AWS) The throughput of each disk. Unit: MiB/s. Valid values: `125` to `2000`, and at most 0.25 MiB/s per IOPS.
 - `coordinator_node_configs`: The coordinator node static configuration.
 
 - `warehouse`: (List of Object) The list of warehouses. The attributes of a warehouse include:
@@ -266,11 +266,11 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
     - `compute_node_count`: The number of compute nodes in the cluster. Valid values: any non-zero positive integer. Default value: `3`. While `auto_scaling_policy` is active, this is the declared (initial) count only: the autoscaler owns the live count, Terraform does not report its moves as drift, and changing this value is saved in state without resizing the warehouse (a warning is shown). The saved value is applied when `auto_scaling_policy` is removed. Changing `min_size`/`max_size` does not resize the warehouse either: the autoscaler only resizes when a policy item fires, and the bounds limit how far it moves. While a scheduled scaling policy is enabled, the backend's resizes are likewise not reported as drift. Removing `auto_scaling_policy` resizes the warehouse back to this value in the same apply, unless a scheduled scaling policy is enabled.
     - `effective_compute_node_count`: (Read-only) The live number of compute nodes as reported by CelerData. It differs from `compute_node_count` while auto scaling or scheduled scaling has resized the warehouse.
 
-    - `compute_node_volume_config`: The compute nodes volume configuration.
+    - `compute_node_volume_config`: The compute nodes volume configuration. For the limits, see [Disk size, IOPS, and throughput](#disk-size-iops-and-throughput).
         - `vol_number`: The number of disks for each compute node. Valid values: [1,16]. Default value: `2`.
-        - `vol_size`: The size per disk for each compute node. Unit: GB. Default value: `100`. You can only increase the value of this parameter.
-        - `iops`: (Available only for AWS) Disk IOPS.
-        - `throughput`: (Available only for AWS) Disk throughput.
+        - `vol_size`: The size per disk for each compute node. Unit: GB. Default value: `100`. Maximum value: `65536` for AWS-based clusters, `16000` for Azure-based and GCP-based clusters. You can only increase the value of this parameter. Changing only this argument leaves the disk IOPS and throughput unchanged.
+        - `iops`: (Available only for AWS) The IOPS of each disk. Valid values: `3000` to `80000`, and at most 500 IOPS per GB of `vol_size`.
+        - `throughput`: (Available only for AWS) The throughput of each disk. Unit: MiB/s. Valid values: `125` to `2000`, and at most 0.25 MiB/s per IOPS.
           ~> You can use the `vol_number` and `vol_size` arguments to specify the disk space. The total disk space provisioned to a compute node is equal to `vol_number` * `vol_size`.
     - `compute_node_configs`: The compute node static configuration.
     - `resource_tags`: The tags to be attached to the warehouse (Please note that resource_tags is a concept in ClelerData. For AWS and Azure, it will be added as a tag to the corresponding resources. For GCP Cloud, it will be added as a label to the corresponding GCP resources).
@@ -449,6 +449,34 @@ warehouse {
   }
 }
 ```
+
+## Disk size, IOPS, and throughput
+
+`vol_size`, `iops`, and `throughput` in `coordinator_node_volume_config` and `compute_node_volume_config` are the settings of each disk, not of the node. `vol_size` is in GB, where 1 GB is what Amazon EBS calls 1 GiB. `throughput` is in MiB/s.
+
+The following limits apply to each gp3 disk of an AWS-based cluster:
+
+| Argument | Limit |
+| --- | --- |
+| `vol_size` | Up to `65536` GB (64 TiB). |
+| `iops` | `3000` to `80000`, and at most 500 IOPS per GB of `vol_size`. |
+| `throughput` | `125` to `2000` MiB/s, and at most 0.25 MiB/s per IOPS. |
+
+For example, 80,000 IOPS need a disk of at least 160 GB, and 2,000 MiB/s need at least 8,000 IOPS.
+
+For Azure-based and GCP-based clusters, `vol_size` can be at most `16000` GB.
+
+A value outside these limits is rejected.
+
+### Changing only the disk size
+
+When you change only `vol_size`, the IOPS and throughput of the disks stay as they are. The provider sends CelerData only the arguments that changed, so changing only `iops` or only `throughput` likewise leaves the other two settings unchanged.
+
+### Instance type limits
+
+Each AWS instance type has baseline EBS limits for IOPS and throughput, and all data disks of a node share them. A coordinator node has one data disk, and a compute node has `vol_number` data disks. If `iops` or `throughput`, multiplied by the number of data disks of a node, is higher than the baseline limit of the instance type, `terraform apply` still succeeds and shows a warning that starts with `Storage settings exceed the instance type's EBS limits` and states the limit of the instance type. The warning is not an error, and it is not shown by `terraform plan`.
+
+A node cannot deliver more than its instance type allows. To get the IOPS and throughput you configured, use a larger instance type.
 
 ## Attribute Reference
 
