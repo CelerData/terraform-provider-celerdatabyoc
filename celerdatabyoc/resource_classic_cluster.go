@@ -426,6 +426,10 @@ func resourceClassicCluster() *schema.Resource {
 }
 
 func classicCustomizeElDiff(ctx context.Context, d *schema.ResourceDiff, m interface{}) error {
+	if err := checkVolumeConfigSizeLimits(d, "fe_volume_config", "be_volume_config"); err != nil {
+		return err
+	}
+
 	c := m.(*client.CelerdataClient)
 	clusterAPI := cluster.NewClustersAPI(c)
 	networkAPI := network.NewNetworkAPI(c)

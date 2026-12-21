@@ -403,6 +403,10 @@ func resourceElasticCluster() *schema.Resource {
 }
 
 func customizeElDiff(ctx context.Context, d *schema.ResourceDiff, m interface{}) error {
+	if err := checkVolumeConfigSizeLimits(d, "coordinator_node_volume_config", "compute_node_volume_config"); err != nil {
+		return err
+	}
+
 	c := m.(*client.CelerdataClient)
 	clusterAPI := cluster.NewClustersAPI(c)
 	networkAPI := network.NewNetworkAPI(c)

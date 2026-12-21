@@ -795,6 +795,10 @@ func validateMultiAzConversionTarget(old, target *network.Network) error {
 }
 
 func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}) error {
+	if err := checkEl2VolumeSizeLimits(d); err != nil {
+		return err
+	}
+
 	c := m.(*client.CelerdataClient)
 	clusterAPI := cluster.NewClustersAPI(c)
 	networkAPI := network.NewNetworkAPI(c)
