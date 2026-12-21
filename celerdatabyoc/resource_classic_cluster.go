@@ -765,6 +765,7 @@ func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interf
 	clusterId := resp.ClusterID
 	d.SetId(clusterId)
 	log.Printf("[INFO] The cluster deployment request has been submitted. The cluster deployment is in progress. action id:%s cluster id:%s", resp.ActionID, clusterId)
+	diags = append(diags, storageWarnings(clusterId, "FE and BE nodes", resp.Warnings)...)
 
 	stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
 		clusterAPI: clusterAPI,
@@ -909,7 +910,7 @@ func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interf
 		}
 	}
 
-	return resourceClusterRead(ctx, d, m)
+	return append(diags, resourceClusterRead(ctx, d, m)...)
 }
 
 type ClusterResp struct {
@@ -1500,6 +1501,7 @@ func resourceClusterUpdate(ctx context.Context, d *schema.ResourceData, m interf
 			log.Printf("[ERROR] modify cluster volume detail failed, err:%+v", err)
 			return diag.FromErr(err)
 		}
+		diags = append(diags, storageWarnings(clusterID, "FE nodes", resp.Warnings)...)
 
 		infraActionId := resp.ActionID
 		if len(infraActionId) > 0 {
@@ -1671,6 +1673,7 @@ func resourceClusterUpdate(ctx context.Context, d *schema.ResourceData, m interf
 			log.Printf("[ERROR] modify cluster volume detail failed, err:%+v", err)
 			return diag.FromErr(err)
 		}
+		diags = append(diags, storageWarnings(clusterID, "BE nodes", resp.Warnings)...)
 
 		infraActionId := resp.ActionID
 		if len(infraActionId) > 0 {
@@ -1996,6 +1999,11 @@ type waitStateReq struct {
 	targetStates        []string
 }
 
+// clusterStateSettleDelay is how long WaitClusterStateChangeComplete pauses after the cluster
+// has reached a target state, to let the control plane settle before the next call. It is a
+// variable so that unit tests do not have to sleep.
+var clusterStateSettleDelay = 10 * time.Second
+
 func WaitClusterStateChangeComplete(ctx context.Context, req *waitStateReq) (*cluster.GetStateResp, error) {
 	stateConf := &retry.StateChangeConf{
 		Pending:    req.pendingStates,
@@ -2007,9 +2015,9 @@ func WaitClusterStateChangeComplete(ctx context.Context, req *waitStateReq) (*cl
 
 	outputRaw, err := stateConf.WaitForStateContext(ctx)
 	if output, ok := outputRaw.(*cluster.GetStateResp); ok {
-		time.Sleep(time.Second * 10)
+		time.Sleep(clusterStateSettleDelay)
 		if output.ClusterState == string(cluster.ClusterStateAbnormal) {
-			time.Sleep(time.Second * 10)
+			time.Sleep(clusterStateSettleDelay)
 		}
 
 		return output, err

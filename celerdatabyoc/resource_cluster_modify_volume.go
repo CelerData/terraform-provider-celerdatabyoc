@@ -115,6 +115,7 @@ func resourceClusterModifyVolumeCreate(ctx context.Context, d *schema.ResourceDa
 	infraActionId := resp.ActionID
 
 	d.SetId(infraActionId)
+	diags = append(diags, storageWarnings(clusterId, fmt.Sprintf("%s nodes", nodeTypeStr), resp.Warnings)...)
 
 	if len(infraActionId) > 0 {
 		infraActionResp, err := WaitClusterInfraActionStateChangeComplete(ctx, &waitStateReq{
