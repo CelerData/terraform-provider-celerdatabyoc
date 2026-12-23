@@ -279,3 +279,122 @@ func TestClusterModifyVolumeDetail_SurfacesStorageWarnings(t *testing.T) {
 	}
 	requireApplyWarnings(t, diags, false, "BE nodes")
 }
+
+// apiFailure is a rejection by the control plane: an HTTP status and the code and message of the
+// response body.
+type apiFailure struct {
+	status, code int
+	message      string
+}
+
+// withFailures answers the requests named in failures (keyed "METHOD path") with that rejection
+// and hands everything else to next.
+func withFailures(next func(w http.ResponseWriter, r *http.Request), failures map[string]apiFailure) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f, ok := failures[r.Method+" "+r.URL.Path]
+		if !ok {
+			next(w, r)
+			return
+		}
+		w.WriteHeader(f.status)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"code": f.code, "message": f.message})
+	}
+}
+
+// requireOnlyError fails unless diags is exactly one error whose summary is want.
+func requireOnlyError(t *testing.T, diags diag.Diagnostics, want string) {
+	t.Helper()
+	if len(diags) != 1 || diags[0].Severity != diag.Error {
+		t.Fatalf("want exactly one error, got %+v", diags)
+	}
+	if diags[0].Summary != want {
+		t.Fatalf("error = %q, want the control plane's own words %q", diags[0].Summary, want)
+	}
+}
+
+const limitViolation = "disk IOPS 25001 exceeds the maximum of 25000 allowed for a 50 GB disk (500 IOPS per GB)"
+
+// The provider does not check IOPS or throughput itself, and plan-time parameter verification
+// checks nothing, so a limit violation is found by the control plane when the request is sent.
+// On create it answers with code 30000 and the reason. The user must see that reason unchanged,
+// and a rejected deploy must leave nothing in state.
+func TestClusterCreate_ShowsTheControlPlanesRejection(t *testing.T) {
+	tooManyIops := map[string]interface{}{"vol_number": 2, "vol_size": 50, "iops": 25001}
+	resources := []struct {
+		name   string
+		res    *schema.Resource
+		cfg    map[string]interface{}
+		create func(context.Context, *schema.ResourceData, interface{}) diag.Diagnostics
+	}{
+		{"celerdatabyoc_elastic_cluster_v2", resourceElasticClusterV2(), map[string]interface{}{
+			"coordinator_node_size": "m6i.4xlarge",
+			"default_warehouse":     volBlock(whConfig("", "r8g.8xlarge", tooManyIops)),
+		}, resourceElasticClusterV2Create},
+		{"celerdatabyoc_elastic_cluster", resourceElasticCluster(), map[string]interface{}{
+			"coordinator_node_size": "m6i.4xlarge", "compute_node_size": "r8g.8xlarge",
+			"compute_node_volume_config": volBlock(tooManyIops),
+		}, resourceElasticClusterCreate},
+		{"celerdatabyoc_classic_cluster", resourceClassicCluster(), map[string]interface{}{
+			"fe_instance_type": "m6i.4xlarge", "be_instance_type": "r8g.8xlarge",
+			"be_volume_config": volBlock(tooManyIops),
+		}, resourceClusterCreate},
+	}
+	for _, tt := range resources {
+		// The text must get through whatever HTTP status carries it.
+		for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+			t.Run(tt.name+" "+http.StatusText(status), func(t *testing.T) {
+				d := schema.TestResourceDataRaw(t, tt.res.Schema, withConfig(clusterBaseConfig(), tt.cfg))
+				c, calls := stubOpenAPI(t, withFailures(storageStub(nil), map[string]apiFailure{
+					"POST /api/1.0/clusters": {status, 30000, limitViolation},
+				}))
+
+				diags := tt.create(context.Background(), d, c)
+
+				requireOnlyError(t, diags, limitViolation)
+				if d.Id() != "" {
+					t.Errorf("a rejected deploy must leave nothing in state, id = %q", d.Id())
+				}
+				if got := calls(); got[len(got)-1] != "POST /api/1.0/clusters" {
+					t.Errorf("nothing may follow the rejected deploy, got %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestElasticClusterV2Update_ShowsTheControlPlanesRejection(t *testing.T) {
+	noSettleDelay(t)
+	stored := func() *terraform.InstanceState {
+		state := el2Stored()
+		for k, v := range clusterBaseState(nil).Attributes {
+			state.Attributes[k] = v
+		}
+		return state
+	}
+
+	t.Run("modify volume", func(t *testing.T) {
+		d := el2Change(t, stored(), withConfig(clusterBaseConfig(), map[string]interface{}{
+			"coordinator_node_volume_config": volBlock(map[string]interface{}{"vol_size": 150, "iops": 80000}),
+		}))
+		c, _ := stubOpenAPI(t, withFailures(storageStub(nil), map[string]apiFailure{
+			"POST /api/1.0/clusters/c-1/volume": {http.StatusOK, 30000, limitViolation},
+		}))
+
+		diags := resourceElasticClusterV2Update(context.Background(), d, c)
+
+		requireOnlyError(t, diags, limitViolation)
+	})
+
+	t.Run("new warehouse", func(t *testing.T) {
+		d := el2Change(t, stored(), withConfig(clusterBaseConfig(), map[string]interface{}{
+			"warehouse": volBlock(whConfig("wh1", "r8g.8xlarge", map[string]interface{}{"vol_number": 2, "vol_size": 50, "iops": 25001})),
+		}))
+		c, _ := stubOpenAPI(t, withFailures(storageStub(nil), map[string]apiFailure{
+			"POST /api/1.0/warehouses": {http.StatusOK, 30000, limitViolation},
+		}))
+
+		diags := resourceElasticClusterV2Update(context.Background(), d, c)
+
+		requireOnlyError(t, diags, limitViolation)
+	})
+}
