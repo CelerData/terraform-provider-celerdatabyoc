@@ -14,11 +14,31 @@ Note that you can create a database user for a cluster only when the cluster is 
 
 Also, you will need to provide a database user (for example, the user `admin`) who has permission to create database users.
 
+Creating, updating or deleting it needs the **Edit cluster** privilege on the cluster; see [Database users, roles and grants](../index.md#database-users-roles-and-grants).
+
 ## Example Usage
 
 ```terraform
+locals {
+  db_conn = {
+    cluster_id     = celerdatabyoc_elastic_cluster_v2.this.id
+    login_user     = "admin"
+    login_password = var.admin_password
+  }
+}
+
+resource "celerdatabyoc_cluster_user" "etl" {
+  db_connection = local.db_conn
+  user_name     = "etl_user"
+  user_password = var.etl_password
+}
+```
+
+The original form with separate login arguments still works:
+
+```terraform
 resource "celerdatabyoc_cluster_user" "user_01" {
-  cluster_id     = <cluster_resource_id>
+  cluster_id     = "<cluster_resource_id>"
   login_user     = "<authorized_database_username>"
   login_password = "<authorized_database_user_password>"
   user_name      = "<new_database_username>"
@@ -28,25 +48,50 @@ resource "celerdatabyoc_cluster_user" "user_01" {
 
 ## Argument Reference
 
-This resource contains the following required arguments:
+Set either `db_connection` or all of `cluster_id`, `login_user` and `login_password`.
 
-- `cluster_id`: (String, Forces new resource) The ID of the `celerdatabyoc_elastic_cluster_v2` resource.
+- `db_connection`: (Map of String, Sensitive) `cluster_id` (the ID of the cluster resource), `login_user` and `login_password` (a database user that can create users, for example `admin`). Every change updates in place: a new login is simply stored, and a new `cluster_id` moves the user to that cluster, created with `user_password`. Moving from the separate arguments to `db_connection` does not recreate the user. See [Changing the cluster](./cluster_role.md#changing-the-cluster) and [Deleting](./cluster_role.md#deleting).
 
-- `login_user`: (String) The name of the database user who has permission to create other database users.
+- `cluster_id`: (String, Deprecated) The ID of the `celerdatabyoc_elastic_cluster_v2` resource. Changing it moves the user to that cluster. Use `db_connection` instead.
 
-- `login_password`: (String) The password for the preceding authorized database user.
+- `login_user`: (String, Deprecated) The name of the database user who has permission to create other database users. Use `db_connection` instead.
+
+- `login_password`: (String, Sensitive, Deprecated) The password for the preceding authorized database user. Use `db_connection` instead.
 
 - `user_name`: (String, Forces new resource) The name of the database user to be created.
 
-- `user_password`: (String) The password of the preceding database user to be created.
+- `user_password`: (String, Sensitive) The password of the preceding database user to be created.
+
+- `deletion_policy`: (String) What a destroy does to the user: `DELETE` (default) drops it; `ABANDON` only removes the resource from the Terraform state. See [Deleting](./cluster_role.md#deleting).
 
 ## Attribute Reference
 
 This resource exports the following attribute:
 
-- `id`: The ID of this resource.
+- `id`: The ID of this resource. It is not the import ID; import with `<cluster_id>/<user_name>`.
+
+## Import
+
+```shell
+terraform import celerdatabyoc_cluster_user.etl <cluster_id>/etl_user
+```
+
+The user must already exist. Names are URL path-escaped in the ID (for example `/` is `%2F`). After the import, add `db_connection` (or the deprecated `cluster_id`, `login_user` and `login_password`) and `user_password` to the configuration; until it is applied the resource is not refreshed. Use the same cluster in the import ID and in the configuration: the configured one is used.
+
+The first apply checks that the user exists in the configured cluster and sets its password to `user_password`. If the user is not found, run `terraform state rm` on the resource, fix the import ID or the configuration, and import it again.
+
+## Notes
+
+- The login credentials are stored in the Terraform state as sensitive values.
+- After `login_password` is rotated outside Terraform, the next plan shows a warning instead of failing, and the apply stores the new credentials. Changing only the login does not change the user.
+- Destroying the user fails while the cluster exists but is not running; earlier versions only warned and left the user in the database. Set `deletion_policy = "ABANDON"` or use a `removed` block to leave the user in place instead; see [Deleting](./cluster_role.md#deleting). A deleted or released cluster, or a user already dropped outside Terraform, needs nothing.
 
 ## See Also
+
+- [celerdatabyoc_cluster_role](./cluster_role.md)
+- [celerdatabyoc_cluster_role_grant](./cluster_role_grant.md)
+- [celerdatabyoc_cluster_user_default_roles](./cluster_user_default_roles.md): roles activated when the user logs in
+- [celerdatabyoc_cluster_grant](./cluster_grant.md)
 
 - [celerdatabyoc_elastic_cluster_v2](../resources/elastic_cluster_v2.md)
 - [Resume or suspend a cluster](../guides/resume_suspend_cluster.md)

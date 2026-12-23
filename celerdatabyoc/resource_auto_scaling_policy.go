@@ -89,16 +89,19 @@ func resourceAutoScalingPolicy() *schema.Resource {
 						"type": {
 							Type:         schema.TypeString,
 							Required:     true,
+							ForceNew:     true,
 							ValidateFunc: validation.StringInSlice(cluster.WhScaleTypeArr, false),
 						},
 						"step_size": {
 							Type:         schema.TypeInt,
 							Required:     true,
+							ForceNew:     true,
 							ValidateFunc: validation.IntAtLeast(1),
 						},
 						"condition": {
 							Type:     schema.TypeSet,
 							Optional: true,
+							ForceNew: true,
 							MinItems: 1,
 							MaxItems: 1,
 							Set: func(v interface{}) int {
@@ -110,15 +113,18 @@ func resourceAutoScalingPolicy() *schema.Resource {
 									"type": {
 										Type:     schema.TypeString,
 										Required: true,
+										ForceNew: true,
 									},
 									"duration_seconds": {
 										Type:     schema.TypeInt,
 										Optional: true,
+										ForceNew: true,
 										Default:  0,
 									},
 									"value": {
 										Type:         schema.TypeFloat,
 										Required:     true,
+										ForceNew:     true,
 										ValidateFunc: validation.FloatAtLeast(0.01),
 									},
 								},
@@ -216,6 +222,10 @@ func ValidateAutoScalingPolicyStr(jsonStr string) error {
 	return ValidateAutoScalingPolicy(autoScalingConfig)
 }
 
+// minScalingConditionDurationSeconds is the shortest window an AVERAGE_CPU_UTILIZATION or
+// WAREHOUSE_RESOURCE_UTILIZATION condition may use. It matches the console and the web API.
+const minScalingConditionDurationSeconds = 120
+
 func ValidateAutoScalingPolicy(autoScalingConfig *cluster.WarehouseAutoScalingConfig) error {
 
 	bytes, _ := json.Marshal(autoScalingConfig)
@@ -285,8 +295,8 @@ func ValidateAutoScalingPolicy(autoScalingConfig *cluster.WarehouseAutoScalingCo
 				if ds != 0 {
 					return fmt.Errorf("for condition metric type: %d(`%s`) field `duration_seconds` value should be 0", mt, cluster.MetricToStr[mt])
 				}
-			} else if ds < 180 {
-				return fmt.Errorf("expected %s to be at least (%d), got %d", "policyItem.conditions.duration_seconds", 180, ds)
+			} else if ds < minScalingConditionDurationSeconds {
+				return fmt.Errorf("expected %s to be at least (%d), got %d", "policyItem.conditions.duration_seconds", minScalingConditionDurationSeconds, ds)
 			}
 			floatValue, err := strconv.ParseFloat(val, 64)
 			if err != nil {

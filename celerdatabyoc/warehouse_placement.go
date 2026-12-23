@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"terraform-provider-celerdatabyoc/celerdata-sdk/service/cluster"
+
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
 const (
@@ -31,6 +33,16 @@ type warehousePlacement struct {
 
 func usesDeploymentMode(whMap map[string]interface{}) bool {
 	mode, _ := whMap["deployment_mode"].(string)
+	return len(mode) > 0
+}
+
+// declaresDeploymentMode is usesDeploymentMode for a DiffSuppressFunc, where
+// prefix is the flattened key of the warehouse block, with its trailing dot.
+func declaresDeploymentMode(prefix string, d *schema.ResourceData) bool {
+	if d == nil {
+		return false
+	}
+	mode, _ := d.Get(prefix + "deployment_mode").(string)
 	return len(mode) > 0
 }
 
@@ -74,11 +86,31 @@ func (p warehousePlacement) allAZs() bool {
 	return p.policy == CROSSING_AZ && (len(p.specifiedAZs) == 0 || len(p.specifiedAZs) == maxWarehouseAZs)
 }
 
+// needsChangeTo reports whether the backend has to move the warehouse from p to
+// other. A block that declares no placement leaves the warehouse where it is,
+// see suppressPinnedPolicyDiff; dropping a multi_az placement is the exception
+// and still reaches the backend, which refuses it.
+func (p warehousePlacement) needsChangeTo(other warehousePlacement) bool {
+	if len(other.policy) == 0 && p.policy != MULTI_AZ {
+		return false
+	}
+	return !p.equal(other)
+}
+
+// isNoDistributionChange recognizes the API's answer to a change that would
+// leave the warehouse as it is.
+func isNoDistributionChange(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no change in distribution policy")
+}
+
 // changeSetsNodeCount reports whether changing the distribution from p to
 // other already brings the warehouse to its new node count, leaving nothing to
 // scale: a policy change honors the requested count, and multi_az recomputes
 // the total when its AZ count changes. Swapping AZs one for one does not.
 func (p warehousePlacement) changeSetsNodeCount(other warehousePlacement) bool {
+	if len(other.policy) == 0 {
+		return false
+	}
 	if p.policy != other.policy {
 		return true
 	}
@@ -135,26 +167,19 @@ func validateDeploymentMode(whLabel string, whMap map[string]interface{}) error 
 
 // setPlacementAttrs writes the placement the backend reports into whMap, in
 // the form the block already uses (known from prior), so that neither form
-// shows a diff after a refresh. With no prior form, as on import, it uses
-// deployment_mode.
+// shows a diff after a refresh. A block that declares no placement reads back in
+// the deprecated form, whose diffs suppressPinnedPolicyDiff absorbs. With no
+// prior block, as on import, it uses deployment_mode.
 func setPlacementAttrs(whMap, prior map[string]interface{}, wh *cluster.Warehouse, multiAz bool) {
+	setWarehouseAZPlacement(whMap, multiAz, wh)
 	whMap["deployment_mode"] = ""
-	whMap["distribution_policy"] = ""
-	whMap["specify_az"] = ""
-	whMap["specified_azs"] = []string{}
-
-	priorPolicy, _ := prior["distribution_policy"].(string)
-	if !multiAz || (len(priorPolicy) > 0 && !usesDeploymentMode(prior)) {
-		whMap["specify_az"] = wh.SpecifyAZ
-		if multiAz {
-			whMap["distribution_policy"] = wh.DistributionPolicyStr
-			if wh.DistributionPolicyStr == MULTI_AZ {
-				whMap["specified_azs"] = wh.SpecifiedAZs
-			}
-		}
+	if !multiAz || (prior != nil && !usesDeploymentMode(prior)) {
 		return
 	}
 
+	whMap["distribution_policy"] = ""
+	whMap["specify_az"] = ""
+	whMap["specified_azs"] = []string{}
 	switch wh.DistributionPolicyStr {
 	case SPECIFY_AZ:
 		whMap["deployment_mode"] = DEPLOYMENT_MODE_GROUP

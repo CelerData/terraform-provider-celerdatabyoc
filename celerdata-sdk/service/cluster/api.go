@@ -33,6 +33,16 @@ type IClusterAPI interface {
 	CreateDatabaseUser(ctx context.Context, req *CreateDatabaseUserReq) (*CreateDatabaseUserResp, error)
 	ResetDatabaseUserPassword(ctx context.Context, req *ResetDatabaseUserPasswordReq) (*ResetDatabaseUserPasswordResp, error)
 	DropDatabaseUser(ctx context.Context, req *DropDatabaseUserReq) (*DropDatabaseUserResp, error)
+	CreateDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error
+	DropDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error
+	CheckDatabaseRole(ctx context.Context, req *DatabaseRoleReq) (*DatabaseExistResp, error)
+	GrantDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error
+	RevokeDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error
+	GetDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) (*GetDatabasePrivilegesResp, error)
+	GrantDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error
+	RevokeDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error
+	CheckDatabaseRoleGrant(ctx context.Context, req *DatabaseRoleGrantReq) (*DatabaseExistResp, error)
+	SetDatabaseUserDefaultRoles(ctx context.Context, req *SetDatabaseUserDefaultRolesReq) error
 
 	GetClusterInfraActionState(ctx context.Context, req *GetClusterInfraActionStateReq) (*GetClusterInfraActionStateResp, error)
 	UpsertClusterSSLCert(ctx context.Context, req *UpsertClusterSSLCertReq) error
@@ -84,6 +94,12 @@ type IClusterAPI interface {
 	SaveClusterSchedulePolicy(ctx context.Context, req *SaveClusterSchedulePolicyReq) (*SaveClusterSchedulePolicyResp, error)
 	ModifyClusterSchedulePolicy(ctx context.Context, req *ModifyClusterSchedulePolicyReq) error
 	DeleteClusterSchedulePolicy(ctx context.Context, req *DeleteClusterSchedulePolicyReq) error
+
+	ListWarehouseSchedulePolicy(ctx context.Context, req *ListWarehouseSchedulePolicyReq) (*ListWarehouseSchedulePolicyResp, error)
+	SaveWarehouseSchedulePolicy(ctx context.Context, req *SaveWarehouseSchedulePolicyReq) (*SaveWarehouseSchedulePolicyResp, error)
+	UpdateWarehouseSchedulePolicy(ctx context.Context, req *UpdateWarehouseSchedulePolicyReq) error
+	DeleteWarehouseSchedulePolicy(ctx context.Context, req *DeleteWarehouseSchedulePolicyReq) error
+
 	GetGlobalSqlSessionVariables(ctx context.Context, req *GetGlobalSqlSessionVariablesReq) (*GetGlobalSqlSessionVariablesResp, error)
 	SetGlobalSqlSessionVariables(ctx context.Context, req *SetGlobalSqlSessionVariablesReq) (*SetGlobalSqlSessionVariablesResp, error)
 	ResetGlobalSqlSessionVariables(ctx context.Context, req *ResetGlobalSqlSessionVariablesReq) (*ResetGlobalSqlSessionVariablesResp, error)
@@ -96,10 +112,28 @@ type IClusterAPI interface {
 
 	GetClusterTableNameCaseInsensitive(ctx context.Context, req *GetClusterTableNameCaseInsensitiveReq) (*GetClusterTableNameCaseInsensitiveResp, error)
 
+	GetClusterSkipInitScriptFailure(ctx context.Context, req *GetClusterSkipInitScriptFailureReq) (*GetClusterSkipInitScriptFailureResp, error)
+	SetClusterSkipInitScriptFailure(ctx context.Context, clusterId string, req *SetClusterSkipInitScriptFailureReq) error
+
 	RunScripts(ctx context.Context, req *RunScriptsReq) error
 
 	ApplyRangerConfigV2(ctx context.Context, req *ApplyRangerConfigV2Req) (*OperateRangerConfigV2Resp, error)
 	CleanRangerConfigV2(ctx context.Context, req *CleanRangerConfigV2Req) (*OperateRangerConfigV2Resp, error)
+
+	CheckAuditLoaderPlugin(ctx context.Context, req *CheckAuditLoaderPluginReq) (*CheckAuditLoaderPluginResp, error)
+	InstallAuditLoaderPlugin(ctx context.Context, req *InstallAuditLoaderPluginReq) (*InstallAuditLoaderPluginResp, error)
+	UninstallAuditLoaderPlugin(ctx context.Context, req *UninstallAuditLoaderPluginReq) (*UninstallAuditLoaderPluginResp, error)
+	ChangeClusterAdminPassword(ctx context.Context, req *ChangeClusterAdminPasswordReq) error
+	ChangeClusterPublicAccessConfig(ctx context.Context, req *ChangeClusterPublicAccessConfigReq) error
+
+	ConvertClusterToMultiAz(ctx context.Context, req *ConvertClusterToMultiAzReq) (*ConvertClusterToMultiAzResp, error)
+
+	// Cluster maintenance windows.
+	CreateMaintenanceWindow(ctx context.Context, clusterId string, req *UpsertMaintenanceWindowReq) (*CreateMaintenanceWindowResp, error)
+	ListMaintenanceWindows(ctx context.Context, clusterId string) (*ListMaintenanceWindowsResp, error)
+	GetMaintenanceWindow(ctx context.Context, clusterId, windowId string) (*GetMaintenanceWindowResp, error)
+	UpdateMaintenanceWindow(ctx context.Context, clusterId, windowId string, req *UpsertMaintenanceWindowReq) error
+	DeleteMaintenanceWindow(ctx context.Context, clusterId, windowId string) error
 }
 
 func NewClustersAPI(cli *client.CelerdataClient) IClusterAPI {
@@ -109,6 +143,11 @@ func NewClustersAPI(cli *client.CelerdataClient) IClusterAPI {
 type clusterAPI struct {
 	cli        *client.CelerdataClient
 	apiVersion version.ApiVersion
+}
+
+// ChangeClusterPublicAccessConfig implements [IClusterAPI].
+func (c *clusterAPI) ChangeClusterPublicAccessConfig(ctx context.Context, req *ChangeClusterPublicAccessConfigReq) error {
+	return c.cli.Post(ctx, fmt.Sprintf("/api/%s/clusters/%s/public-access", c.apiVersion, req.ClusterId), req, nil)
 }
 
 func (c *clusterAPI) RunScripts(ctx context.Context, req *RunScriptsReq) error {
@@ -675,6 +714,34 @@ func (c *clusterAPI) DeleteClusterSchedulePolicy(ctx context.Context, req *Delet
 	return nil
 }
 
+func (c *clusterAPI) ListWarehouseSchedulePolicy(ctx context.Context, req *ListWarehouseSchedulePolicyReq) (*ListWarehouseSchedulePolicyResp, error) {
+	var policies []*WarehouseSchedulePolicy
+	err := c.cli.Get(ctx, fmt.Sprintf("/api/%s/warehouses/%s/scheduling-policies", c.apiVersion, req.WarehouseId), nil, &policies)
+	if err != nil {
+		return nil, err
+	}
+	return &ListWarehouseSchedulePolicyResp{
+		SchedulePolicies: policies,
+	}, nil
+}
+
+func (c *clusterAPI) SaveWarehouseSchedulePolicy(ctx context.Context, req *SaveWarehouseSchedulePolicyReq) (*SaveWarehouseSchedulePolicyResp, error) {
+	resp := &SaveWarehouseSchedulePolicyResp{}
+	err := c.cli.Post(ctx, fmt.Sprintf("/api/%s/warehouses/%s/scheduling-policies", c.apiVersion, req.WarehouseId), req, resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) UpdateWarehouseSchedulePolicy(ctx context.Context, req *UpdateWarehouseSchedulePolicyReq) error {
+	return c.cli.Put(ctx, fmt.Sprintf("/api/%s/warehouses/%s/scheduling-policies/%s", c.apiVersion, req.WarehouseId, req.PolicyId), req, nil)
+}
+
+func (c *clusterAPI) DeleteWarehouseSchedulePolicy(ctx context.Context, req *DeleteWarehouseSchedulePolicyReq) error {
+	return c.cli.Delete(ctx, fmt.Sprintf("/api/%s/warehouses/%s/scheduling-policies/%s", c.apiVersion, req.WarehouseId, req.PolicyId), nil, nil)
+}
+
 func (c *clusterAPI) GetGlobalSqlSessionVariables(ctx context.Context, req *GetGlobalSqlSessionVariablesReq) (*GetGlobalSqlSessionVariablesResp, error) {
 	variables := make(map[string]string)
 	err := c.cli.Get(ctx, fmt.Sprintf("/api/%s/clusters/%s/global/sql-session/variables", c.apiVersion, req.ClusterId), map[string]string{
@@ -724,6 +791,19 @@ func (c *clusterAPI) GetClusterTableNameCaseInsensitive(ctx context.Context, req
 	return resp, nil
 }
 
+func (c *clusterAPI) GetClusterSkipInitScriptFailure(ctx context.Context, req *GetClusterSkipInitScriptFailureReq) (*GetClusterSkipInitScriptFailureResp, error) {
+	resp := &GetClusterSkipInitScriptFailureResp{}
+	err := c.cli.Get(ctx, fmt.Sprintf("/api/%s/clusters/%s/cluster-config/skip-init-script-failure", c.apiVersion, req.ClusterId), nil, resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) SetClusterSkipInitScriptFailure(ctx context.Context, clusterId string, req *SetClusterSkipInitScriptFailureReq) error {
+	return c.cli.Post(ctx, fmt.Sprintf("/api/%s/clusters/%s/cluster-config/skip-init-script-failure", c.apiVersion, clusterId), req, nil)
+}
+
 func (c *clusterAPI) SetClusterTerminationProtection(ctx context.Context, clusterId string, req *SetClusterTerminationProtectionReq) error {
 	return c.cli.Post(ctx, fmt.Sprintf("/api/%s/clusters/%s/cluster-config/termination-protection", c.apiVersion, clusterId), req, nil)
 }
@@ -762,4 +842,142 @@ func (c *clusterAPI) CleanRangerConfigV2(ctx context.Context, req *CleanRangerCo
 		return nil, err
 	}
 	return resp, nil
+}
+
+func (c *clusterAPI) CheckAuditLoaderPlugin(ctx context.Context, req *CheckAuditLoaderPluginReq) (*CheckAuditLoaderPluginResp, error) {
+	resp := &CheckAuditLoaderPluginResp{}
+	err := c.cli.Get(ctx, fmt.Sprintf("/api/%s/clusters/%s/audit-loader-plugin", c.apiVersion, req.ClusterID), nil, resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) InstallAuditLoaderPlugin(ctx context.Context, req *InstallAuditLoaderPluginReq) (*InstallAuditLoaderPluginResp, error) {
+	resp := &InstallAuditLoaderPluginResp{}
+	err := c.cli.Post(ctx, fmt.Sprintf("/api/%s/clusters/%s/audit-loader-plugin/install", c.apiVersion, req.ClusterID), req, resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) UninstallAuditLoaderPlugin(ctx context.Context, req *UninstallAuditLoaderPluginReq) (*UninstallAuditLoaderPluginResp, error) {
+	resp := &UninstallAuditLoaderPluginResp{}
+	err := c.cli.Post(ctx, fmt.Sprintf("/api/%s/clusters/%s/audit-loader-plugin/uninstall", c.apiVersion, req.ClusterID), req, resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) ChangeClusterAdminPassword(ctx context.Context, req *ChangeClusterAdminPasswordReq) error {
+	return c.cli.Put(ctx, fmt.Sprintf("/api/%s/clusters/%s/admin-user-password", c.apiVersion, req.ClusterId), req, nil)
+}
+
+func (c *clusterAPI) ConvertClusterToMultiAz(ctx context.Context, req *ConvertClusterToMultiAzReq) (*ConvertClusterToMultiAzResp, error) {
+	resp := &ConvertClusterToMultiAzResp{}
+	err := c.cli.Post(ctx, fmt.Sprintf("/api/%s/clusters/%s/convert-multi-az", c.apiVersion, req.ClusterID), req, resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// Cluster maintenance windows.
+
+func (c *clusterAPI) maintenanceWindowPath(clusterId, windowId string) string {
+	if windowId == "" {
+		return fmt.Sprintf("/api/%s/clusters/%s/maintenance-windows", c.apiVersion, clusterId)
+	}
+	return fmt.Sprintf("/api/%s/clusters/%s/maintenance-windows/%s", c.apiVersion, clusterId, windowId)
+}
+
+func (c *clusterAPI) CreateMaintenanceWindow(ctx context.Context, clusterId string, req *UpsertMaintenanceWindowReq) (*CreateMaintenanceWindowResp, error) {
+	resp := &CreateMaintenanceWindowResp{}
+	if err := c.cli.Post(ctx, c.maintenanceWindowPath(clusterId, ""), req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) ListMaintenanceWindows(ctx context.Context, clusterId string) (*ListMaintenanceWindowsResp, error) {
+	resp := &ListMaintenanceWindowsResp{}
+	if err := c.cli.Get(ctx, c.maintenanceWindowPath(clusterId, ""), nil, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) GetMaintenanceWindow(ctx context.Context, clusterId, windowId string) (*GetMaintenanceWindowResp, error) {
+	resp := &GetMaintenanceWindowResp{}
+	if err := c.cli.Get(ctx, c.maintenanceWindowPath(clusterId, windowId), nil, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) UpdateMaintenanceWindow(ctx context.Context, clusterId, windowId string, req *UpsertMaintenanceWindowReq) error {
+	return c.cli.Put(ctx, c.maintenanceWindowPath(clusterId, windowId), req, nil)
+}
+
+func (c *clusterAPI) DeleteMaintenanceWindow(ctx context.Context, clusterId, windowId string) error {
+	return c.cli.Delete(ctx, c.maintenanceWindowPath(clusterId, windowId), nil, nil)
+}
+
+func (c *clusterAPI) postDatabase(ctx context.Context, op, path string, req, resp any) error {
+	return wrapUnsupported(c.cli.Post(ctx, fmt.Sprintf("/api/%s/database/%s", c.apiVersion, path), req, resp), op)
+}
+
+func (c *clusterAPI) CreateDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error {
+	return c.postDatabase(ctx, "creating a database role", "roles", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) DropDatabaseRole(ctx context.Context, req *DatabaseRoleReq) error {
+	return c.postDatabase(ctx, "dropping a database role", "roles/drop", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) CheckDatabaseRole(ctx context.Context, req *DatabaseRoleReq) (*DatabaseExistResp, error) {
+	resp := &DatabaseExistResp{}
+	if err := c.postDatabase(ctx, "reading a database role", "roles/info", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) GrantDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error {
+	return c.postDatabase(ctx, "granting database privileges", "grants", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) RevokeDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) error {
+	return c.postDatabase(ctx, "revoking database privileges", "grants/revoke", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) GetDatabasePrivileges(ctx context.Context, req *DatabasePrivilegesReq) (*GetDatabasePrivilegesResp, error) {
+	resp := &GetDatabasePrivilegesResp{}
+	if err := c.postDatabase(ctx, "reading database privileges", "grants/info", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) GrantDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error {
+	return c.postDatabase(ctx, "granting a database role", "role-grants", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) RevokeDatabaseRole(ctx context.Context, req *DatabaseRoleGrantReq) error {
+	return c.postDatabase(ctx, "revoking a database role", "role-grants/revoke", req, &DatabaseOpResp{})
+}
+
+func (c *clusterAPI) CheckDatabaseRoleGrant(ctx context.Context, req *DatabaseRoleGrantReq) (*DatabaseExistResp, error) {
+	resp := &DatabaseExistResp{}
+	if err := c.postDatabase(ctx, "reading a database role grant", "role-grants/info", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (c *clusterAPI) SetDatabaseUserDefaultRoles(ctx context.Context, req *SetDatabaseUserDefaultRolesReq) error {
+	err := c.cli.Put(ctx, fmt.Sprintf("/api/%s/database/users/default-roles", c.apiVersion), req, &DatabaseOpResp{})
+	return wrapUnsupported(err, "setting database user default roles")
 }

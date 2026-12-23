@@ -89,6 +89,17 @@ resource "celerdatabyoc_elastic_cluster_v2" "elastic_cluster_1" {
     resource_tags = {
       <tag_key> = "<tag_name>"
     }
+    // optional, see "Scheduled scaling policy" below
+    scheduled_scaling_policy {
+      policy_name    = "business-hours"
+      schedule_type  = "DAILY"
+      size           = 4
+      scaling_unit   = "Node"
+      start_time     = "09:00"
+      end_time       = "18:00"
+      time_zone      = "UTC"
+      enable         = true
+    }
    }
 
    custom_ami {
@@ -141,9 +152,13 @@ resource "celerdatabyoc_elastic_cluster_v2" "elastic_cluster_1" {
   }
 
   run_scripts_parallel = false
+  skip_init_script_failure = true
   query_port = 9030
   idle_suspend_interval = 60
   enabled_termination_protection = false
+  enabled_arrow_flight = false
+  release_version = "stable"
+  audit_loader_plugin_enabled = false
 }
 ```
 
@@ -167,14 +182,27 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
   - If you deploy the cluster on AWS, set this argument to `celerdatabyoc_aws_data_credential.<resource_name>.id` and replace `<resource_name>` with the name of the `celerdatabyoc_aws_data_credential` resource.
   - If you deploy the cluster on Azure, set this argument to `celerdatabyoc_azure_data_credential.<resource_name>.id` and replace `<resource_name>` with the name of the `celerdatabyoc_azure_data_credential` resource.
 
-- `network_id`: (Not allowed to modify) The ID of the network configuration.
+- `network_id`: The ID of the network configuration.
   - If you deploy the cluster on AWS, set this argument to `celerdatabyoc_aws_network.<resource_name>.id` and replace `<resource_name>` with the name of the `celerdatabyoc_aws_network` resource.
   - If you deploy the cluster on Azure, set this argument to `celerdatabyoc_azure_network.<resource_name>.id` and replace `<resource_name>` with the name of the `celerdatabyoc_azure_network` resource.
+
+  ~> In general this argument is not allowed to be modified. The one supported exception (AWS only, `celerdatabyoc_elastic_cluster_v2` only — not `celerdatabyoc_elastic_cluster` and not `celerdatabyoc_classic_cluster`) is converting an already-deployed single-AZ cluster to Multi-AZ, by pointing `network_id` at a different `celerdatabyoc_aws_network` resource. Every other kind of `network_id` change (multi-AZ to single-AZ, multi-AZ to a different multi-AZ network, or repointing between two single-AZ networks) is still rejected.
+
+    To convert a single-AZ cluster, create a new `celerdatabyoc_aws_network` resource that:
+    - Uses `subnet_ids` (not `subnet_id`) with exactly 3 subnets, spanning 3 distinct availability zones.
+    - Includes the original network's `subnet_id` among those 3 subnets, **and** sets its own top-level `subnet_id` to that exact same value (the two must be equal, not merely overlapping — see [`celerdatabyoc_aws_network`](../resources/aws_network.md)).
+    - Uses the same `security_group_id` as the original network.
+    - Is in the same `region` (and therefore the same cloud/account) as the cluster.
+
+    Then change `network_id` to that new resource's ID. Before applying, scale `coordinator_node_count` to at least `3` — the conversion needs one coordinator per AZ and is rejected otherwise. The conversion is a zero-cost, cluster-level operation: it rebinds the cluster's network and redistributes FE/coordinator nodes across the 3 AZs. It does **not** touch any warehouse's `distribution_policy` — a converted cluster is left with `multi_az = true` at the network level while warehouses keep whatever policy they already had (including empty/`specify_az`, which is a valid combination after conversion). Adopt `multi_az` distribution policy for a warehouse separately, as a follow-up change, if you want it.
+
+    If the conversion fails partway through apply (e.g. the wait for the cluster to return to `Running` times out), `network_id` in Terraform state is left unresolved until the next `Read`, which re-syncs it from the backend's actual value — so state self-heals on the next `plan`/`apply`, and a retried `apply` is safe to run again.
 
 - `default_warehouse`: (List of Object) The default warehouse. The attributes of a default warehouse include:
     - `compute_node_size`: (Required) The instance type for compute nodes in the cluster. Select a compute node instance type from the table "[Supported Node Sizes](#supported-node-sizes)". For example, you can set this argument to `r6id.4xlarge`.
 
-    - `compute_node_count`: (Optional) The number of compute nodes in the cluster. Valid values: any non-zero positive integer. Default value: `3`.
+    - `compute_node_count`: (Optional) The number of compute nodes in the cluster. Valid values: any non-zero positive integer. Default value: `3`. While `auto_scaling_policy` is active, this is the declared (initial) count only: the autoscaler owns the live count, Terraform does not report its moves as drift, and changing this value is saved in state without resizing the warehouse (a warning is shown). The saved value is applied when `auto_scaling_policy` is removed. Changing `min_size`/`max_size` does not resize the warehouse either: the autoscaler only resizes when a policy item fires, and the bounds limit how far it moves. While a scheduled scaling policy is enabled, the backend's resizes are likewise not reported as drift. Removing `auto_scaling_policy` resizes the warehouse back to this value in the same apply, unless a scheduled scaling policy is enabled.
+    - `effective_compute_node_count`: (Read-only) The live number of compute nodes as reported by CelerData. It differs from `compute_node_count` while auto scaling or scheduled scaling has resized the warehouse.
 
     - `compute_node_volume_config`: The compute nodes volume configuration.
         - `vol_number`: The number of disks for each compute node. Valid values: [1,16]. Default value: `2`.
@@ -186,7 +214,12 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
     - `resource_tags`: The tags to be attached to the warehouse (Please note that resource_tags is a concept in ClelerData. For AWS and Azure, it will be added as a tag to the corresponding resources. For GCP Cloud, it will be added as a label to the corresponding GCP resources).
 
     - `auto_scaling_policy`: (Optional) This policy will automatically scale the number of compute nodes, based on CPU utilization of the warehouse. For more information, see [Enable Auto Scaling for your warehouse](https://docs.celerdata.com/BYOC/docs/cluster_management/scale_cluster#compute-autoscaling). You can generate the `policy_json` value for this argument using the [`celerdatabyoc_auto_scaling_policy`](../resources/warehouse_auto_scaling_policy.md) resource.
-    - `deployment_mode`: (Available only for Multi-AZ clusters, where it is required unless the deprecated `distribution_policy` is set) How the compute nodes of the warehouse are placed across availability zones. Valid values:
+
+    - `scheduled_scaling_policy`: (Optional, List) Resizes the warehouse on a schedule rather than in reaction to load. See [Scheduled scaling policy](#scheduled-scaling-policy) for the full argument list.
+
+    - `scheduled_scaling_policy_extra_info`: (Read-only, Map) Maps each scheduled scaling policy name to the policy id assigned by CelerData.
+
+    - `deployment_mode`: (Available only for Multi-AZ clusters, supported on AWS and GCP) How the compute nodes of the warehouse are placed across availability zones. When neither this nor the deprecated `distribution_policy` is set, the warehouse keeps the placement CelerData gave it. Valid values:
         - `Group`: Each availability zone in `specified_azs` (1 to 3 AZs) runs its own complete group of nodes. With 2 or 3 AZs, `compute_node_count` is required and must be a positive multiple of the number of AZs.
         - `Node`: One group of `compute_node_count` nodes is spread over the availability zones in `specified_azs` (2 or 3 AZs), or over all availability zones of the cluster when `specified_azs` is left out.
 
@@ -194,10 +227,11 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
 
       ~> To enable Multi-AZ Deployment, you must deploy at least 3 coordinator nodes, that is, `coordinator_node_count` must be greater or equal to `3`.
 
-    - `specified_azs`: The list of distinct availability zones the warehouse runs in. Set 1 to 3 AZs when `deployment_mode` is `Group`, and 2 or 3 AZs, or none for all AZs of the cluster, when `deployment_mode` is `Node`. The AZs of an existing warehouse can be changed in place:
+    - `specified_azs`: (Supported on AWS and GCP) The list of distinct availability zones the warehouse runs in, named as the cloud names them: `us-west-2a` on AWS, `us-central1-a` on GCP. Set 1 to 3 AZs when `deployment_mode` is `Group`, and 2 or 3 AZs, or none for all AZs of the cluster, when `deployment_mode` is `Node`. The AZs of an existing warehouse can be changed in place:
         - From 1 AZ to 2 or 3 AZs, `compute_node_count` must equal `current_count × len(new_specified_azs)`.
         - Between 2 and 3 AZs, the per-AZ node count is preserved and `compute_node_count` must equal `current_count × len(new_specified_azs) / len(current_specified_azs)`.
-        - From 2 or 3 AZs to 1 AZ, `compute_node_count` must be a multiple of the current `cngroup_size`.
+        - From 2 or 3 AZs to 1 AZ, naming a current AZ **and** setting `compute_node_count` to that AZ's existing share (`current_count / len(current_specified_azs)`) keeps those nodes and scales the other AZs in. Any other combination replaces every compute node, and `compute_node_count` must then be a multiple of the current `cngroup_size`. To resize as well while keeping nodes, apply the two as separate changes, collapse first.
+        - Any change of a `Node` warehouse's AZs, or between `Group` and `Node`, replaces every compute node.
 
     - `distribution_policy`: **Deprecated.** Use `deployment_mode` instead. The two cannot be used together in the same warehouse. Valid values: `specify_az`, `multi_az` (2 or 3 AZs in `specified_azs`), and `crossing_az`.
 
@@ -207,7 +241,7 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
   - `ami`: The ID of the custom AMI.
   - `os`: The operating system (OS) of the AMI. Currently only `al2023` (Amazon Linux 2023) is supported. The value of this field must be consistent with the actual OS of the AMI. Otherwise, the deployment will fail.
 
-- `default_admin_password`: (Not allowed to modify) The initial password of the cluster `admin` user.
+- `default_admin_password`: The password of the cluster `admin` user.
 
 - `expected_cluster_state`: When creating a cluster, you need to declare the status of the cluster you are creating. Cluster states are categorized as `Suspended` and `Running`. If you want the cluster to start after provisioning, set this argument to `Running`. If you do not do so, the cluster will be suspended after provisioning.
 
@@ -219,7 +253,7 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
 
 **Optional:**
 
-- `coordinator_node_count`: The number of coordinator nodes in the cluster. Valid values: `1`, `3`, and `5`. Default value: `1`. If you want to enable Multi-AZ Deployment (Available only for AWS), you must deploy at least 3 Coordinator Nodes, that is, `coordinator_node_count` must be greater or equal to `3`.
+- `coordinator_node_count`: The number of coordinator nodes in the cluster. Valid values: `1`, `3`, `5`, and `6` through `11`. Default value: `1`. Coordinator nodes beyond 5 are deployed as observer nodes. If you want to enable Multi-AZ Deployment (supported on AWS and GCP), you must deploy at least 3 Coordinator Nodes, that is, `coordinator_node_count` must be greater or equal to `3`.
 
 - `coordinator_node_volume_config`: The coordinator nodes volume configuration.
     - `vol_size`: The size per disk for each coordinator node. Unit: GB. Default value: `150`. You can only increase the value of this parameter.
@@ -231,7 +265,8 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
     - `name`: (Required) The warehouse name must be unique within the cluster and cannot be named "default_warehouse".
     - `compute_node_size`: (Required) The instance type for compute nodes in the cluster. Select a compute node instance type from the table "[Supported Node Sizes](#supported-node-sizes)". For example, you can set this argument to `r6id.4xlarge`.
 
-    - `compute_node_count`: The number of compute nodes in the cluster. Valid values: any non-zero positive integer. Default value: `3`.
+    - `compute_node_count`: The number of compute nodes in the cluster. Valid values: any non-zero positive integer. Default value: `3`. While `auto_scaling_policy` is active, this is the declared (initial) count only: the autoscaler owns the live count, Terraform does not report its moves as drift, and changing this value is saved in state without resizing the warehouse (a warning is shown). The saved value is applied when `auto_scaling_policy` is removed. Changing `min_size`/`max_size` does not resize the warehouse either: the autoscaler only resizes when a policy item fires, and the bounds limit how far it moves. While a scheduled scaling policy is enabled, the backend's resizes are likewise not reported as drift. Removing `auto_scaling_policy` resizes the warehouse back to this value in the same apply, unless a scheduled scaling policy is enabled.
+    - `effective_compute_node_count`: (Read-only) The live number of compute nodes as reported by CelerData. It differs from `compute_node_count` while auto scaling or scheduled scaling has resized the warehouse.
 
     - `compute_node_volume_config`: The compute nodes volume configuration.
         - `vol_number`: The number of disks for each compute node. Valid values: [1,16]. Default value: `2`.
@@ -248,7 +283,12 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
 
     - `auto_scaling_policy`: This policy will automatically scale the number of Compute nodes (CN), based on CPU utilization of the warehouse. For more information, see [Enable Auto Scaling for your warehouse](https://docs.celerdata.com/BYOC/docs/cluster_management/scale_cluster#auto-scaling). You can generate the `policy_json` value for this argument using the [`celerdatabyoc_auto_scaling_policy`](../resources/warehouse_auto_scaling_policy.md) resource.
 
-    - `deployment_mode`: (Available only for Multi-AZ clusters, where it is required unless the deprecated `distribution_policy` is set) How the compute nodes of the warehouse are placed across availability zones. Valid values:
+
+    - `scheduled_scaling_policy`: (Optional, List) Resizes the warehouse on a schedule rather than in reaction to load. See [Scheduled scaling policy](#scheduled-scaling-policy) for the full argument list.
+
+    - `scheduled_scaling_policy_extra_info`: (Read-only, Map) Maps each scheduled scaling policy name to the policy id assigned by CelerData.
+
+    - `deployment_mode`: (Available only for Multi-AZ clusters, supported on AWS and GCP) How the compute nodes of the warehouse are placed across availability zones. When neither this nor the deprecated `distribution_policy` is set, the warehouse keeps the placement CelerData gave it. Valid values:
         - `Group`: Each availability zone in `specified_azs` (1 to 3 AZs) runs its own complete group of nodes. With 2 or 3 AZs, `compute_node_count` is required and must be a positive multiple of the number of AZs.
         - `Node`: One group of `compute_node_count` nodes is spread over the availability zones in `specified_azs` (2 or 3 AZs), or over all availability zones of the cluster when `specified_azs` is left out.
 
@@ -256,10 +296,11 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
 
       ~> To enable Multi-AZ Deployment, you must deploy at least 3 coordinator nodes, that is, `coordinator_node_count` must be greater or equal to `3`.
 
-    - `specified_azs`: The list of distinct availability zones the warehouse runs in. Set 1 to 3 AZs when `deployment_mode` is `Group`, and 2 or 3 AZs, or none for all AZs of the cluster, when `deployment_mode` is `Node`. The AZs of an existing warehouse can be changed in place:
+    - `specified_azs`: (Supported on AWS and GCP) The list of distinct availability zones the warehouse runs in, named as the cloud names them: `us-west-2a` on AWS, `us-central1-a` on GCP. Set 1 to 3 AZs when `deployment_mode` is `Group`, and 2 or 3 AZs, or none for all AZs of the cluster, when `deployment_mode` is `Node`. The AZs of an existing warehouse can be changed in place:
         - From 1 AZ to 2 or 3 AZs, `compute_node_count` must equal `current_count × len(new_specified_azs)`.
         - Between 2 and 3 AZs, the per-AZ node count is preserved and `compute_node_count` must equal `current_count × len(new_specified_azs) / len(current_specified_azs)`.
-        - From 2 or 3 AZs to 1 AZ, `compute_node_count` must be a multiple of the current `cngroup_size`.
+        - From 2 or 3 AZs to 1 AZ, naming a current AZ **and** setting `compute_node_count` to that AZ's existing share (`current_count / len(current_specified_azs)`) keeps those nodes and scales the other AZs in. Any other combination replaces every compute node, and `compute_node_count` must then be a multiple of the current `cngroup_size`. To resize as well while keeping nodes, apply the two as separate changes, collapse first.
+        - Any change of a `Node` warehouse's AZs, or between `Group` and `Node`, replaces every compute node.
 
     - `distribution_policy`: **Deprecated.** Use `deployment_mode` instead. The two cannot be used together in the same warehouse. Valid values: `specify_az`, `multi_az` (2 or 3 AZs in `specified_azs`), and `crossing_az`.
 
@@ -289,11 +330,19 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
 
 - `run_scripts_timeout`: The amount of time after which the script execution times out. Unit: Seconds. Default: `3600` (1 hour). The maximum value of this item is `21600` (6 hours).
 
+- `skip_init_script_failure`: Whether to skip user script failures. This is the "Skip user script failures" setting in the CelerData Cloud console. User scripts (the scripts configured in `init_scripts`) run when the cluster is deployed and during scale-out, AMI upgrades, blue-green upgrades and node replacement. When `true`, a failed user script is skipped and the operation continues; the affected nodes are reported through a console banner on the cluster, the notification centre and an email. When `false`, a user script failure fails the operation: a failed deployment is rolled back and the cluster is deleted, a failed scale-out is rolled back and its new nodes are removed, and a failed AMI upgrade, blue-green upgrade or node replacement leaves the cluster `Abnormal`. A failure of the post-deployment script during scale-out is always skipped and reported, because the new nodes are already serving. If this argument is omitted when the cluster is created, it defaults to `true`. Clusters created before this setting existed report `false` until it is changed. This argument can be modified in place after the cluster is created.
+
 - `query_port`: The query port, which must be within the range of 1-65535 excluding 443. The default query port is port `9030`. Note that this argument can be specified only at cluster deployment, and cannot be modified once it is set.
 
 - `idle_suspend_interval`: The amount of time (in minutes) during which the cluster can stay idle. After the specified time period elapses, the cluster will be automatically suspended. The Auto Suspend feature is disabled by default. To enable the Auto Suspend feature, set this argument to an integer with the range of 15-999999. To disable this feature again, remove this argument from your Terraform configuration.
 
 - `enabled_termination_protection`: When enabled, termination protection prevents the deletion of the cluster via Console or APIs. To delete the cluster, this feature needs to be disabled. This has no affect on termination from scale-in, auto scaling events and scheduled maintenance.
+
+- `enabled_arrow_flight`: (Optional, default: `false`) Whether to enable Arrow Flight SQL on the cluster. **Note:** Enabling or disabling this feature restarts all nodes in the cluster one at a time (rolling restart). The process may take several minutes, depending on the total number of nodes.
+
+- `release_version`: The StarRocks release channel the cluster is deployed on. Valid values: `stable`, `ga`, `preview` (case-insensitive). Default value: `stable`. A region may offer several StarRocks versions on one channel (for example `4.1.5-ee` and `26.2.0-ee` on `preview`); the cluster is deployed on the newest version of the chosen channel at creation time, and the `cluster_version` attribute reports which version that was. An exact version cannot be requested through Terraform — use the CelerData Cloud console for that. Note that this argument can be specified only at cluster deployment, and cannot be modified once it is set.
+
+- `audit_loader_plugin_enabled`: (Optional, default: `false`) Whether to enable the audit loader plugin on the cluster. When set to `true`, CelerData installs the audit loader plugin, which persists audit logs (such as executed queries and their metadata) into an internal table so they can be queried from within the cluster. Set to `false` to uninstall the plugin. The plugin is installed or uninstalled after the cluster reaches the `Running` state, so reconciliation of this argument requires the cluster to be running.
 
 - `scheduling_policy`:(Optional, List) When specified. CelerData will automatically suspend the cluster to save the majority of costs on EC2 (only EBS costs will be incurred) and resume the cluster for usage as scheduled.
     - `policy_name`: (Required) Policy name.
@@ -310,6 +359,102 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
     - `resume_at`: (Optional) Cluster auto resume time. `resume_at` and `suspend_at` cannot both be empty.
     - `suspend_at`: (Optional) Cluster auto suspend time.
     - `enable`: (Required) Whether to enable this scheduling policy. When specified as true, the system will perform cluster scheduling according to this policy.
+
+- `disable_public_access`: (Optional, default: false) If your network credential has VPC endpoint, you can disable public access to the Cluster console to ensure that all users access it via PrivateLink, securing the traffic instead of using the public internet. This approach protects all traffic between clients and the Cluster console, and is the recommended approach. Alternatively, you can enable public access if you prefer easier access to the Cluster console without additional network configuration.     
+
+## Scheduled scaling policy
+
+A `scheduled_scaling_policy` block resizes a warehouse on a fixed schedule instead of reacting to load. It can be declared inside both `default_warehouse` and `warehouse`. At the policy's start time the warehouse is resized as given by `size` and `scaling_unit`; at the end time it is restored, as described under **Limits** below.
+
+~> Scheduled scaling requires cluster version 3.5.5 or above.
+
+**Arguments:**
+
+- `policy_name`: (Required) Policy name. Must be unique among the policies of the same warehouse.
+- `description`: (Optional) Explanation of this policy.
+- `time_zone`: (Optional) Your IANA Time-Zone, for example `America/Los_Angeles`. Default: `UTC`.
+- `enable`: (Optional) Whether this policy is active. Default: `true`. A disabled policy still counts toward the five-policy limit.
+- `size`: (Required) The size to scale to, in the unit given by `scaling_unit`.
+- `scaling_unit`: (Optional) The unit of `size`. Default: `Node`. A warehouse's size is its cngroup count multiplied by its compute nodes per cngroup, and a policy changes only one of the two:
+    - `Node`: `size` is the number of compute nodes per cngroup. The cngroup count stays as it is at the start time, so the warehouse is resized to `size` * cngroup count.
+    - `Group`: `size` is the number of cngroups. The compute nodes per cngroup stay as they are at the start time. Requires a cluster that supports multiple cngroups, and is not available on a `crossing_az` warehouse. On a `multi_az` warehouse, `size` must be at least `len(specified_azs)`. A warehouse can hold at most 20 cngroups per AZ: 20 in total, or 20 * `len(specified_azs)` on a `multi_az` warehouse.
+- `schedule_type`: (Required) How often the policy repeats. Valid values: `DAILY`, `WEEKLY`, `MONTHLY`, `DATE_RANGE`. Each type owns its own set of arguments, listed below; setting an argument that belongs to another type is rejected during `terraform plan`.
+- `start_time`: (Required) Time of day the policy takes effect, in `HH:mm` (24-hour, zero-padded).
+- `end_time`: (Required) Time of day the policy stops, in `HH:mm`. Must be later than `start_time`, so a policy cannot span midnight.
+- `week_days`: (Required when `schedule_type` is `WEEKLY`) The days the policy runs on. Valid values: `MONDAY`, `TUESDAY`, `WEDNESDAY`, `THURSDAY`, `FRIDAY`, `SATURDAY`, `SUNDAY`.
+- `month_days`: (Required when `schedule_type` is `MONTHLY`) The days of the month the policy runs on. Valid values: integers between `1` and `31`.
+- `start_date` / `end_date`: (Required when `schedule_type` is `DATE_RANGE`) The first and last day the policy applies, in `yyyy-MM-dd`. `end_date` must not be earlier than `start_date`.
+
+**Limits:**
+
+- A warehouse can have at most **5** scheduled scaling policies, whether enabled or not.
+- If several policies with the same `scaling_unit` start at the same minute, the one with the largest `size` wins. A `Node` policy and a `Group` policy that start at the same minute both run, one after the other.
+- At the end time each policy restores only its own dimension: a `Node` policy restores the compute nodes per cngroup, a `Group` policy the cngroup count. The warehouse is not restored if it was resized by hand or by `auto_scaling_policy` during the window, if the cluster or the warehouse was suspended or released during the window, or if `auto_scaling_policy` is enabled at the end time.
+- The resulting warehouse cannot exceed 1000 compute nodes, and a `Group` policy cannot exceed the cngroup limit given under `scaling_unit`. Both limits are checked against the warehouse when the policy is saved and again at the start time, because the dimension a policy keeps can change in between. If the warehouse would exceed a limit at the start time, that window is skipped: the warehouse is neither resized nor restored.
+- CelerData rejects a new `DAILY` policy whose time window overlaps an existing one on the same warehouse.
+
+**Examples:**
+
+```hcl
+warehouse {
+  name              = "wh1"
+  compute_node_size = "r6id.4xlarge"
+
+  // Every day during business hours.
+  scheduled_scaling_policy {
+    policy_name    = "business-hours"
+    description    = "Scale up for the working day"
+    time_zone      = "America/Los_Angeles"
+    schedule_type  = "DAILY"
+    size           = 4
+    start_time     = "09:00"
+    end_time       = "18:00"
+    enable         = true
+  }
+
+  // Weekday-only reporting window.
+  scheduled_scaling_policy {
+    policy_name    = "weekday-reports"
+    schedule_type  = "WEEKLY"
+    week_days      = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
+    size           = 6
+    start_time     = "20:00"
+    end_time       = "23:00"
+  }
+
+  // Month-end close.
+  scheduled_scaling_policy {
+    policy_name    = "month-end"
+    schedule_type  = "MONTHLY"
+    month_days     = [1, 28, 29, 30, 31]
+    size           = 8
+    start_time     = "00:00"
+    end_time       = "06:00"
+  }
+
+  // Add cngroups on weekend mornings, keeping the nodes per cngroup.
+  scheduled_scaling_policy {
+    policy_name    = "weekend-groups"
+    schedule_type  = "WEEKLY"
+    week_days      = ["SATURDAY", "SUNDAY"]
+    scaling_unit   = "Group"
+    size           = 3
+    start_time     = "08:00"
+    end_time       = "12:00"
+  }
+
+  // A one-off busy season.
+  scheduled_scaling_policy {
+    policy_name    = "peak-season"
+    schedule_type  = "DATE_RANGE"
+    start_date     = "2026-11-20"
+    end_date       = "2026-12-05"
+    size           = 12
+    start_time     = "08:00"
+    end_time       = "22:00"
+  }
+}
+```
 
 ## Migrate from distribution_policy to deployment_mode
 
@@ -348,6 +493,12 @@ distribution_policy = "crossing_az"
 # after
 deployment_mode = "Node"
 ```
+
+## Attribute Reference
+
+In addition to the arguments above, the following attributes are exported:
+
+- `cluster_version`: The exact StarRocks version the cluster runs — the newest version of the `release_version` channel when the cluster was created, advanced by later patch upgrades.
 
 ## See Also
 ### AWS

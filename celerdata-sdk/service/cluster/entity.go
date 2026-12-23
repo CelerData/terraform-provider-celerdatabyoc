@@ -57,6 +57,11 @@ var (
 		AutoScalingUnitDisplay_CN_GROUP: AutoScalingUnit_CN_GROUP,
 	}
 
+	AutoScalingUnitTypeToDisplay = map[AutoScalingUnit]AutoScalingUnitDisplay{
+		AutoScalingUnit_SINGLE:   AutoScalingUnitDisplay_SINGLE,
+		AutoScalingUnit_CN_GROUP: AutoScalingUnitDisplay_CN_GROUP,
+	}
+
 	MetricStrGroup = map[string]string{
 		"AVERAGE_CPU_UTILIZATION":        AutoScalingMetricType_CPU,
 		"QUERY_QUEUE_LENGTH":             AutoScalingMetricType_QUERY_QUEUE,
@@ -204,8 +209,8 @@ type UpdateDeploymentScriptsReq struct {
 }
 
 type CustomAmi struct {
-	AmiID string `json:"amiId"`
-	OS    string `json:"os"`
+	AmiID string `json:"amiId" mapstructure:"amiId"`
+	OS    string `json:"os" mapstructure:"os"`
 }
 
 type ClusterConf struct {
@@ -231,6 +236,19 @@ type ClusterConf struct {
 	// table_name_case_insensitive indicates whether cluster will be created with table name case insensitive mode.
 	// this feature is supported starting from sr 4.0.0
 	TableNameCaseInsensitive bool `json:"table_name_case_insensitive"`
+	// SkipInitScriptFailure controls whether a failed init script is skipped (the operation continues)
+	// or fails the deploy / scale-out / upgrade / node replacement operation. It is a pointer so that an
+	// omitted value lets the server apply its default (true for new clusters) while an explicit false is
+	// still sent.
+	SkipInitScriptFailure *bool `json:"skip_init_script_failure,omitempty"`
+	// release_version selects which StarRocks release channel the cluster is deployed on:
+	// "stable" (default), "preview" or "ga". Empty defaults to "stable". The backend deploys
+	// the newest version the region offers on that channel; an exact version cannot be
+	// requested through this API. Create-time only.
+	ReleaseVersion string `json:"release_version,omitempty"`
+	// You can disable public access to the Cluster console to ensure that all users access it via PrivateLink,
+	// securing the traffic instead of using the public internet.
+	DisablePublicAccess bool `json:"disable_public_access"`
 }
 
 type GetReq struct {
@@ -347,7 +365,8 @@ type Cluster struct {
 	Warehouses          []*Warehouse      `json:"warehouses" mapstructure:"warehouses"`
 	IsMultiWarehouse    bool              `json:"is_multi_warehouse" mapstructure:"is_multi_warehouse"`
 	Tags                map[string]string `json:"tags" mapstructure:"tags"`
-	CustomAmi           *CustomAmi        `json:"custom_ami"`
+	CustomAmi           *CustomAmi        `json:"custom_ami" mapstructure:"custom_ami"`
+	DisablePublicAccess bool              `json:"disable_public_access" mapstructure:"disable_public_access"`
 }
 
 type ScaleInReq struct {
@@ -428,7 +447,10 @@ type CheckDatabaseUserReq struct {
 }
 
 type CheckDatabaseUserResp struct {
-	Exist bool `json:"exist" mapstructure:"exist"`
+	Exist        bool     `json:"exist" mapstructure:"exist"`
+	DefaultRoles []string `json:"default_roles" mapstructure:"default_roles"`
+	// DefaultRolesKnown is false when the backend could not read them.
+	DefaultRolesKnown bool `json:"default_roles_known" mapstructure:"default_roles_known"`
 }
 
 type CreateDatabaseUserReq struct {
@@ -634,14 +656,14 @@ type GetWarehouseReq struct {
 }
 
 type WarehouseInfo struct {
-	WarehouseId           string `json:"warehouse_id" mapstructure:"warehouse_id"`
-	WarehouseName         string `json:"warehouse_name" mapstructure:"warehouse_name"`
-	NodeCount             int32  `json:"node_count" mapstructure:"node_count"`
-	State                 string `json:"state" mapstructure:"state"`
-	IsDefault             bool   `json:"is_default" mapstructure:"is_default"`
-	VmCate                string `json:"vm_cate" mapstructure:"vm_cate"`
-	VmVolSizeGB           int64  `json:"vm_vol_size_gb" mapstructure:"vm_vol_size_gb"`
-	VmVolNum              int32  `json:"vm_vol_num" mapstructure:"vm_vol_num"`
+	WarehouseId           string   `json:"warehouse_id" mapstructure:"warehouse_id"`
+	WarehouseName         string   `json:"warehouse_name" mapstructure:"warehouse_name"`
+	NodeCount             int32    `json:"node_count" mapstructure:"node_count"`
+	State                 string   `json:"state" mapstructure:"state"`
+	IsDefault             bool     `json:"is_default" mapstructure:"is_default"`
+	VmCate                string   `json:"vm_cate" mapstructure:"vm_cate"`
+	VmVolSizeGB           int64    `json:"vm_vol_size_gb" mapstructure:"vm_vol_size_gb"`
+	VmVolNum              int32    `json:"vm_vol_num" mapstructure:"vm_vol_num"`
 	IsInstanceStore       bool     `json:"is_instance_store" mapstructure:"is_instance_store"`
 	DistributionPolicyStr string   `json:"distribution_policy_str" mapstructure:"distribution_policy_str"`
 	SpecifyAZ             string   `json:"specify_az" mapstructure:"specify_az"`
@@ -1049,6 +1071,124 @@ type SaveClusterSchedulePolicyResp struct {
 	PolicyId string `json:"policy_id" mapstructure:"policy_id"`
 }
 
+// Warehouse scheduled scaling policy type. The API speaks the protobuf enum's
+// numeric form, so the string values below are the terraform-facing names only.
+const (
+	WarehouseSchedulePolicyTypeDaily     = "DAILY"
+	WarehouseSchedulePolicyTypeWeekly    = "WEEKLY"
+	WarehouseSchedulePolicyTypeMonthly   = "MONTHLY"
+	WarehouseSchedulePolicyTypeDateRange = "DATE_RANGE"
+)
+
+var (
+	WarehouseSchedulePolicyTypes = []string{
+		WarehouseSchedulePolicyTypeDaily,
+		WarehouseSchedulePolicyTypeWeekly,
+		WarehouseSchedulePolicyTypeMonthly,
+		WarehouseSchedulePolicyTypeDateRange,
+	}
+
+	warehouseSchedulePolicyTypeToNumber = map[string]int32{
+		WarehouseSchedulePolicyTypeDaily:     1,
+		WarehouseSchedulePolicyTypeWeekly:    2,
+		WarehouseSchedulePolicyTypeMonthly:   3,
+		WarehouseSchedulePolicyTypeDateRange: 4,
+	}
+
+	warehouseSchedulePolicyTypeToName = map[int32]string{
+		1: WarehouseSchedulePolicyTypeDaily,
+		2: WarehouseSchedulePolicyTypeWeekly,
+		3: WarehouseSchedulePolicyTypeMonthly,
+		4: WarehouseSchedulePolicyTypeDateRange,
+	}
+)
+
+// WarehouseSchedulePolicyTypeNumber maps a terraform-facing type name to the
+// numeric value the API expects. Unknown names map to 0, which the backend rejects.
+func WarehouseSchedulePolicyTypeNumber(name string) int32 {
+	return warehouseSchedulePolicyTypeToNumber[name]
+}
+
+// WarehouseSchedulePolicyTypeName maps an API type number back to its name.
+func WarehouseSchedulePolicyTypeName(number int32) string {
+	return warehouseSchedulePolicyTypeToName[number]
+}
+
+type WarehouseSchedulePolicy struct {
+	PolicyId    string          `json:"policy_id" mapstructure:"policy_id"`
+	ClusterId   string          `json:"cluster_id" mapstructure:"cluster_id"`
+	WarehouseId string          `json:"warehouse_id" mapstructure:"warehouse_id"`
+	Name        string          `json:"name" mapstructure:"name"`
+	Description string          `json:"description" mapstructure:"description"`
+	TimeZone    string          `json:"time_zone" mapstructure:"time_zone"`
+	Type        int32           `json:"type" mapstructure:"type"`
+	State       bool            `json:"state" mapstructure:"state"`
+	Size        int32           `json:"size" mapstructure:"size"`
+	ScalingUnit AutoScalingUnit `json:"scaling_unit" mapstructure:"scaling_unit"`
+	StartTime   string          `json:"start_time" mapstructure:"start_time"`
+	EndTime     string          `json:"end_time" mapstructure:"end_time"`
+	WeekDays    []string        `json:"week_days" mapstructure:"week_days"`
+	MonthDays   []int32         `json:"month_days" mapstructure:"month_days"`
+	StartDate   string          `json:"start_date" mapstructure:"start_date"`
+	EndDate     string          `json:"end_date" mapstructure:"end_date"`
+}
+
+type ListWarehouseSchedulePolicyReq struct {
+	WarehouseId string `json:"warehouse_id" mapstructure:"warehouse_id"`
+}
+
+type ListWarehouseSchedulePolicyResp struct {
+	SchedulePolicies []*WarehouseSchedulePolicy `json:"schedule_policies" mapstructure:"schedule_policies"`
+}
+
+// The date and day fields are omitted when empty: the backend rejects a present
+// but blank start_date/end_date, so a DAILY policy must not send them at all.
+type SaveWarehouseSchedulePolicyReq struct {
+	ClusterId   string          `json:"cluster_id" mapstructure:"cluster_id"`
+	WarehouseId string          `json:"warehouse_id" mapstructure:"warehouse_id"`
+	Name        string          `json:"name" mapstructure:"name"`
+	Description string          `json:"description" mapstructure:"description"`
+	TimeZone    string          `json:"time_zone" mapstructure:"time_zone"`
+	Type        int32           `json:"type" mapstructure:"type"`
+	State       bool            `json:"state" mapstructure:"state"`
+	Size        int32           `json:"size" mapstructure:"size"`
+	ScalingUnit AutoScalingUnit `json:"scaling_unit" mapstructure:"scaling_unit"`
+	StartTime   string          `json:"start_time" mapstructure:"start_time"`
+	EndTime     string          `json:"end_time" mapstructure:"end_time"`
+	WeekDays    []string        `json:"week_days,omitempty" mapstructure:"week_days"`
+	MonthDays   []int32         `json:"month_days,omitempty" mapstructure:"month_days"`
+	StartDate   string          `json:"start_date,omitempty" mapstructure:"start_date"`
+	EndDate     string          `json:"end_date,omitempty" mapstructure:"end_date"`
+}
+
+type SaveWarehouseSchedulePolicyResp struct {
+	PolicyId string `json:"policy_id" mapstructure:"policy_id"`
+}
+
+// WarehouseId is only used to build the request path, so it stays out of the body.
+type UpdateWarehouseSchedulePolicyReq struct {
+	WarehouseId string          `json:"-" mapstructure:"-"`
+	PolicyId    string          `json:"policy_id" mapstructure:"policy_id"`
+	Name        string          `json:"name" mapstructure:"name"`
+	Description string          `json:"description" mapstructure:"description"`
+	TimeZone    string          `json:"time_zone" mapstructure:"time_zone"`
+	Type        int32           `json:"type" mapstructure:"type"`
+	State       bool            `json:"state" mapstructure:"state"`
+	Size        int32           `json:"size" mapstructure:"size"`
+	ScalingUnit AutoScalingUnit `json:"scaling_unit" mapstructure:"scaling_unit"`
+	StartTime   string          `json:"start_time" mapstructure:"start_time"`
+	EndTime     string          `json:"end_time" mapstructure:"end_time"`
+	WeekDays    []string        `json:"week_days,omitempty" mapstructure:"week_days"`
+	MonthDays   []int32         `json:"month_days,omitempty" mapstructure:"month_days"`
+	StartDate   string          `json:"start_date,omitempty" mapstructure:"start_date"`
+	EndDate     string          `json:"end_date,omitempty" mapstructure:"end_date"`
+}
+
+type DeleteWarehouseSchedulePolicyReq struct {
+	WarehouseId string `json:"warehouse_id" mapstructure:"warehouse_id"`
+	PolicyId    string `json:"policy_id" mapstructure:"policy_id"`
+}
+
 type RunScriptsReq struct {
 	ClusterId          string    `json:"cluster_id" mapstructure:"cluster_id"`
 	Scripts            []*Script `json:"scripts" mapstructure:"scripts"`
@@ -1123,6 +1263,25 @@ type CleanRangerConfigV2Req struct {
 	ClusterID string `json:"cluster_id" mapstructure:"cluster_id"`
 }
 
+type ChangeClusterAdminPasswordReq struct {
+	ClusterId string `json:"cluster_id" mapstructure:"cluster_id"`
+	Password  string `json:"password" mapstructure:"password"`
+}
+
+// ConvertClusterToMultiAzReq is the body of the single-AZ -> multi-AZ cluster
+// conversion endpoint. ClusterID travels in the URL path (matching every other
+// per-cluster endpoint in this file); it is also included in the JSON body for
+// consistency with sibling request structs (e.g. RunScriptsReq), though the
+// server reads the cluster id from the path.
+type ConvertClusterToMultiAzReq struct {
+	ClusterID string `json:"cluster_id" mapstructure:"cluster_id"`
+	NetworkID string `json:"network_id" mapstructure:"network_id"`
+}
+
+type ConvertClusterToMultiAzResp struct {
+	OrderID string `json:"order_id" mapstructure:"order_id"`
+}
+
 type OperateRangerConfigV2Resp struct {
 	InfraActionID string `json:"infra_action_id" mapstructure:"infra_action_id"`
 }
@@ -1133,6 +1292,42 @@ type GetClusterTableNameCaseInsensitiveReq struct {
 
 type GetClusterTableNameCaseInsensitiveResp struct {
 	Enabled bool `json:"enabled" mapstructure:"enabled"`
+}
+
+type GetClusterSkipInitScriptFailureReq struct {
+	ClusterId string `json:"cluster_id" mapstructure:"cluster_id"`
+}
+
+type GetClusterSkipInitScriptFailureResp struct {
+	Enabled bool `json:"enabled" mapstructure:"enabled"`
+}
+
+type SetClusterSkipInitScriptFailureReq struct {
+	Enabled bool `json:"enabled" mapstructure:"enabled"`
+}
+
+type CheckAuditLoaderPluginReq struct {
+	ClusterID string `json:"cluster_id" mapstructure:"cluster_id"`
+}
+
+type CheckAuditLoaderPluginResp struct {
+	Installed bool `json:"plugin_installed" mapstructure:"plugin_installed"`
+}
+
+type InstallAuditLoaderPluginReq struct {
+	ClusterID string `json:"cluster_id" mapstructure:"cluster_id"`
+}
+
+type InstallAuditLoaderPluginResp struct {
+	InfraActionID string `json:"infra_action_id" mapstructure:"infra_action_id"`
+}
+
+type UninstallAuditLoaderPluginReq struct {
+	ClusterID string `json:"cluster_id" mapstructure:"cluster_id"`
+}
+
+type UninstallAuditLoaderPluginResp struct {
+	InfraActionID string `json:"infra_action_id" mapstructure:"infra_action_id"`
 }
 
 type GetClusterArrowFlightReq struct {
@@ -1150,4 +1345,127 @@ type SetClusterArrowFlightReq struct {
 
 type SetClusterArrowFlightResp struct {
 	ActionID string `json:"action_id" mapstructure:"action_id"`
+}
+
+type ChangeClusterPublicAccessConfigReq struct {
+	ClusterId string `json:"cluster_id" mapstructure:"cluster_id"`
+	Enable    bool   `json:"enable" mapstructure:"enable"`
+}
+
+// Cluster maintenance windows (security patching).
+
+const (
+	MaintenanceWindowTypeWeekly  = "WEEKLY"
+	MaintenanceWindowTypeMonthly = "MONTHLY"
+)
+
+var MaintenanceWindowTypes = []string{MaintenanceWindowTypeWeekly, MaintenanceWindowTypeMonthly}
+
+// Patch scope of a maintenance window: which kinds of pending patch the
+// scheduler may run inside it. The backend treats an empty value as
+// AMI_ONLY on create and as "keep current" on update.
+const (
+	MaintenanceWindowPatchScopeAmiOnly         = "AMI_ONLY"
+	MaintenanceWindowPatchScopeStarRocksOnly   = "STARROCKS_ONLY"
+	MaintenanceWindowPatchScopeAmiAndStarRocks = "AMI_AND_STARROCKS"
+)
+
+var MaintenanceWindowPatchScopes = []string{
+	MaintenanceWindowPatchScopeAmiOnly,
+	MaintenanceWindowPatchScopeStarRocksOnly,
+	MaintenanceWindowPatchScopeAmiAndStarRocks,
+}
+
+type MaintenanceWindow struct {
+	WindowId   string `json:"window_id" mapstructure:"window_id"`
+	ClusterId  string `json:"cluster_id" mapstructure:"cluster_id"`
+	WindowType string `json:"window_type" mapstructure:"window_type"`
+	DayOfWeek  string `json:"day_of_week" mapstructure:"day_of_week"` // MONDAY..SUNDAY, "" for MONTHLY
+	DayOfMonth int32  `json:"day_of_month" mapstructure:"day_of_month"`
+	StartTime  string `json:"start_time" mapstructure:"start_time"` // HH:mm
+	EndTime    string `json:"end_time" mapstructure:"end_time"`     // HH:mm
+	Timezone   string `json:"timezone" mapstructure:"timezone"`
+	Enabled    bool   `json:"enabled" mapstructure:"enabled"`
+	PatchScope string `json:"patch_scope" mapstructure:"patch_scope"`
+}
+
+// UpsertMaintenanceWindowReq is the body for both create and update; the
+// backend replaces every field on update, so all of them are always sent.
+type UpsertMaintenanceWindowReq struct {
+	WindowType string `json:"window_type"`
+	DayOfWeek  string `json:"day_of_week,omitempty"`
+	DayOfMonth int32  `json:"day_of_month"`
+	StartTime  string `json:"start_time"`
+	EndTime    string `json:"end_time"`
+	Timezone   string `json:"timezone"`
+	Enabled    bool   `json:"enabled"`
+	PatchScope string `json:"patch_scope"`
+}
+
+type CreateMaintenanceWindowResp struct {
+	WindowId string `json:"window_id" mapstructure:"window_id"`
+}
+
+type GetMaintenanceWindowResp struct {
+	Window *MaintenanceWindow `json:"window" mapstructure:"window"`
+}
+
+type ListMaintenanceWindowsResp struct {
+	Windows []*MaintenanceWindow `json:"windows" mapstructure:"windows"`
+}
+
+// DatabaseGrantee is the role or user a privilege or role is granted to; exactly one is set.
+type DatabaseGrantee struct {
+	Role string `json:"role,omitempty" mapstructure:"role"`
+	User string `json:"user,omitempty" mapstructure:"user"`
+}
+
+// DatabasePrivilegeScope is one grant record; empty ObjectName means all objects.
+type DatabasePrivilegeScope struct {
+	ObjectType      string `json:"object_type" mapstructure:"object_type"`
+	Catalog         string `json:"catalog,omitempty" mapstructure:"catalog"`
+	Database        string `json:"database,omitempty" mapstructure:"database"`
+	ObjectName      string `json:"object_name,omitempty" mapstructure:"object_name"`
+	WithGrantOption bool   `json:"with_grant_option" mapstructure:"with_grant_option"`
+}
+
+type DatabaseRoleReq struct {
+	ClusterId     string           `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo `json:"login_user_info" mapstructure:"login_user_info"`
+	RoleName      string           `json:"role_name" mapstructure:"role_name"`
+}
+
+type DatabasePrivilegesReq struct {
+	ClusterId     string                 `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo       `json:"login_user_info" mapstructure:"login_user_info"`
+	Grantee       DatabaseGrantee        `json:"grantee" mapstructure:"grantee"`
+	Scope         DatabasePrivilegeScope `json:"scope" mapstructure:"scope"`
+	Privileges    []string               `json:"privileges,omitempty" mapstructure:"privileges"`
+}
+
+type DatabaseRoleGrantReq struct {
+	ClusterId     string           `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo `json:"login_user_info" mapstructure:"login_user_info"`
+	RoleName      string           `json:"role_name" mapstructure:"role_name"`
+	Grantee       DatabaseGrantee  `json:"grantee" mapstructure:"grantee"`
+}
+
+type SetDatabaseUserDefaultRolesReq struct {
+	ClusterId     string           `json:"cluster_id" mapstructure:"cluster_id"`
+	LoginUserInfo DatabaseUserInfo `json:"login_user_info" mapstructure:"login_user_info"`
+	UserName      string           `json:"user_name" mapstructure:"user_name"`
+	Roles         []string         `json:"roles" mapstructure:"roles"`
+}
+
+type DatabaseOpResp struct {
+	Code   int32  `json:"code" mapstructure:"code"`
+	ErrMsg string `json:"err_msg" mapstructure:"err_msg"`
+}
+
+type DatabaseExistResp struct {
+	Exist bool `json:"exist" mapstructure:"exist"`
+}
+
+type GetDatabasePrivilegesResp struct {
+	Privileges []string `json:"privileges" mapstructure:"privileges"`
 }

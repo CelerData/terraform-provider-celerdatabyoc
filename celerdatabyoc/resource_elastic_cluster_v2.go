@@ -16,10 +16,10 @@ import (
 	"terraform-provider-celerdatabyoc/common"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
-	"github.com/hashicorp/go-cty/cty"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -177,7 +177,7 @@ func resourceElasticClusterV2() *schema.Resource {
 							Optional:     true,
 							Default:      3,
 							ValidateFunc: validation.IntAtLeast(1),
-							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs).",
+							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs). While auto_scaling_policy is active this is the declared (initial) count only: the autoscaler owns the live count, and changes to this value are saved but not applied until auto_scaling_policy is removed. min_size/max_size only bound the autoscaler's moves and do not resize the warehouse by themselves.",
 						},
 						"deployment_mode": {
 							Type:         schema.TypeString,
@@ -194,11 +194,13 @@ func resourceElasticClusterV2() *schema.Resource {
 								CROSSING_AZ,
 								MULTI_AZ,
 							}, false),
+							DiffSuppressFunc: suppressPinnedPolicyDiff,
 						},
 						"specify_az": {
-							Type:       schema.TypeString,
-							Optional:   true,
-							Deprecated: "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
+							Type:             schema.TypeString,
+							Optional:         true,
+							Deprecated:       "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
+							DiffSuppressFunc: suppressPinnedSpecifyAzDiff,
 						},
 						"specified_azs": {
 							Type:             schema.TypeList,
@@ -210,12 +212,17 @@ func resourceElasticClusterV2() *schema.Resource {
 						"cngroup_size": {
 							Type:        schema.TypeInt,
 							Computed:    true,
-							Description: "Per-cngroup VM count, derived as compute_node_count / cngroup_count. Read-only.",
+							Description: "Per-cngroup VM count, derived as effective_compute_node_count / cngroup_count. Read-only.",
 						},
 						"cngroup_count": {
 							Type:        schema.TypeInt,
 							Computed:    true,
 							Description: "Current cngroup count as reported by the backend. Read-only. Scale-in cannot bring compute_node_count below this value.",
+						},
+						"effective_compute_node_count": {
+							Type:        schema.TypeInt,
+							Computed:    true,
+							Description: "Live compute node count as reported by the backend. Read-only. Differs from compute_node_count while auto scaling or scheduled scaling has moved the warehouse.",
 						},
 						"resource_tags": {
 							Type:        schema.TypeMap,
@@ -281,6 +288,8 @@ func resourceElasticClusterV2() *schema.Resource {
 								return nil, nil
 							},
 						},
+						"scheduled_scaling_policy":            warehouseScheduledScalingPolicySchema(),
+						"scheduled_scaling_policy_extra_info": warehouseScheduledScalingPolicyExtraInfoSchema(),
 						"compute_node_configs": {
 							Type:     schema.TypeMap,
 							Optional: true,
@@ -304,7 +313,7 @@ func resourceElasticClusterV2() *schema.Resource {
 								} else if whName == DEFAULT_WAREHOUSE_NAME {
 									errors = append(errors, fmt.Errorf("%s`s value is invalid. Normal warehouses can't be named: %s", k, DEFAULT_WAREHOUSE_NAME))
 								} else if strings.Contains(whName, "-") {
-									errors = append(errors, fmt.Errorf("%s`s value is invalid. Warehouse name can contain '-'", k))
+									errors = append(errors, fmt.Errorf("%s`s value is invalid. Warehouse name cannot contain '-'", k))
 								}
 								return warnings, errors
 							},
@@ -319,7 +328,7 @@ func resourceElasticClusterV2() *schema.Resource {
 							Optional:     true,
 							Default:      3,
 							ValidateFunc: validation.IntAtLeast(1),
-							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs).",
+							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs). While auto_scaling_policy is active this is the declared (initial) count only: the autoscaler owns the live count, and changes to this value are saved but not applied until auto_scaling_policy is removed. min_size/max_size only bound the autoscaler's moves and do not resize the warehouse by themselves.",
 						},
 						"deployment_mode": {
 							Type:         schema.TypeString,
@@ -336,11 +345,13 @@ func resourceElasticClusterV2() *schema.Resource {
 								CROSSING_AZ,
 								MULTI_AZ,
 							}, false),
+							DiffSuppressFunc: suppressPinnedPolicyDiff,
 						},
 						"specify_az": {
-							Type:       schema.TypeString,
-							Optional:   true,
-							Deprecated: "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
+							Type:             schema.TypeString,
+							Optional:         true,
+							Deprecated:       "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
+							DiffSuppressFunc: suppressPinnedSpecifyAzDiff,
 						},
 						"specified_azs": {
 							Type:             schema.TypeList,
@@ -352,12 +363,17 @@ func resourceElasticClusterV2() *schema.Resource {
 						"cngroup_size": {
 							Type:        schema.TypeInt,
 							Computed:    true,
-							Description: "Per-cngroup VM count, derived as compute_node_count / cngroup_count. Read-only.",
+							Description: "Per-cngroup VM count, derived as effective_compute_node_count / cngroup_count. Read-only.",
 						},
 						"cngroup_count": {
 							Type:        schema.TypeInt,
 							Computed:    true,
 							Description: "Current cngroup count as reported by the backend. Read-only. Scale-in cannot bring compute_node_count below this value.",
+						},
+						"effective_compute_node_count": {
+							Type:        schema.TypeInt,
+							Computed:    true,
+							Description: "Live compute node count as reported by the backend. Read-only. Differs from compute_node_count while auto scaling or scheduled scaling has moved the warehouse.",
 						},
 						"resource_tags": {
 							Type:        schema.TypeMap,
@@ -443,6 +459,8 @@ func resourceElasticClusterV2() *schema.Resource {
 								return nil, nil
 							},
 						},
+						"scheduled_scaling_policy":            warehouseScheduledScalingPolicySchema(),
+						"scheduled_scaling_policy_extra_info": warehouseScheduledScalingPolicyExtraInfoSchema(),
 						"expected_state": {
 							Type:         schema.TypeString,
 							Optional:     true,
@@ -555,6 +573,28 @@ func resourceElasticClusterV2() *schema.Resource {
 				Type:     schema.TypeBool,
 				Optional: true,
 				Default:  false,
+			},
+			skipInitScriptFailureKey: skipInitScriptFailureSchema(),
+			"release_version": {
+				Type:         schema.TypeString,
+				Description:  "The StarRocks release channel the cluster is deployed on. Valid values: `stable`, `ga`, `preview` (case-insensitive). Default: `stable`. A region may offer several versions per channel; the newest version of the chosen channel at creation time is deployed, and `cluster_version` reports which one that was. This field only takes effect at cluster creation time and cannot be changed afterwards.",
+				Optional:     true,
+				Default:      "stable",
+				ValidateFunc: common.ValidateReleaseVersion,
+				StateFunc: func(v interface{}) string {
+					return common.NormalizeReleaseVersion(v.(string))
+				},
+			},
+			"cluster_version": {
+				Type:        schema.TypeString,
+				Computed:    true,
+				Description: "The exact StarRocks version the cluster runs: the newest version of `release_version`'s channel at creation time, advanced by later patch upgrades.",
+			},
+			"audit_loader_plugin_enabled": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
+				Description: "Whether the audit loader plugin is enabled (default: false)",
 			},
 			"query_port": {
 				Type:     schema.TypeInt,
@@ -708,6 +748,11 @@ func resourceElasticClusterV2() *schema.Resource {
 				Optional:     true,
 				ValidateFunc: validation.StringIsNotWhiteSpace,
 			},
+			"disable_public_access": {
+				Type:     schema.TypeBool,
+				Optional: true,
+				Default:  false,
+			},
 		},
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
@@ -718,6 +763,51 @@ func resourceElasticClusterV2() *schema.Resource {
 		},
 		CustomizeDiff: customizeEl2Diff,
 	}
+}
+
+// validateMultiAzConversionTarget mirrors the backend's validateConvertTargetNetwork
+// (sr-cloud-platform central/service/web/service/cluster_convert_multi_az.go) plus the
+// single-AZ -> multi-AZ direction gate. old is the cluster's current network; target is
+// the network the caller is changing network_id to. It is a pure function (no API calls)
+// so both customizeEl2Diff (plan-time, once the target network is known) and
+// resourceElasticClusterV2Update (apply-time, immediately before invoking the conversion
+// SDK call) can share one source of truth instead of re-deriving these invariants.
+func validateMultiAzConversionTarget(old, target *network.Network) error {
+	if old.MultiAz && old.BizID != target.BizID {
+		return errors.New("changing `network_id` is only supported to convert a single-AZ cluster to multi-AZ (single-AZ network -> multi-AZ network); the cluster's current network is already multi-AZ")
+	}
+	if !target.MultiAz {
+		return errors.New("changing `network_id` is only supported to convert a single-AZ cluster to multi-AZ; the target network is not a multi-AZ network")
+	}
+	if target.RegionId != old.RegionId || target.CspId != old.CspId {
+		return errors.New("the target network must be in the same region and cloud as the cluster's current network")
+	}
+
+	rows := target.AZNetWorkInterfaces
+	azSet := make(map[string]struct{}, len(rows))
+	subnetSet := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		azSet[row.Az] = struct{}{}
+		subnetSet[row.SubnetId] = struct{}{}
+	}
+	if len(rows) != 3 || len(azSet) != 3 {
+		return errors.New("the target network must span exactly 3 distinct availability zones")
+	}
+	// Containment among the AZ rows is the invariant, and it is the ONLY one: the existing FE/BE
+	// nodes and the load balancer live in the cluster's current primary subnet and must stay valid
+	// after the rebind. The target's own top-level subnet_id is deliberately NOT compared — a
+	// natively-multi-AZ network config is allowed an empty top-level subnet, and the conversion
+	// derives its primary AZ from the FE leader's AZ rather than from any top-level subnet field.
+	// Both backend layers agree (web validateConvertTargetNetwork, data RebindToMultiAzNetworkTx);
+	// requiring equality here would reject targets the backend accepts, so a config that applies
+	// fine through the console would fail at plan time.
+	if _, ok := subnetSet[old.SubnetId]; !ok {
+		return errors.New("the target network must include the cluster's current primary subnet among its 3 AZ subnets")
+	}
+	if target.SecurityGroupId != old.SecurityGroupId {
+		return errors.New("the target network's security_group_id must match the cluster's current network's security_group_id")
+	}
+	return nil
 }
 
 func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}) error {
@@ -748,26 +838,97 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 	warehouses = append(warehouses, d.Get("default_warehouse").([]interface{})[0])
 	warehouses = append(warehouses, d.Get("warehouse").([]interface{})...)
 
-	if len(d.Get("network_id").(string)) > 0 {
-		netResp, err := networkAPI.GetNetwork(ctx, d.Get("network_id").(string))
+	coordinatorNodeCount := d.Get("coordinator_node_count").(int)
+	if d.HasChange("coordinator_node_count") {
+		_, n := d.GetChange("coordinator_node_count")
+		coordinatorNodeCount = n.(int)
+	}
+
+	// netIDChanged is true only for a single-AZ -> multi-AZ conversion attempt on an
+	// existing cluster (Create always has HasChange("network_id") == false: there is no
+	// "old" value to change from).
+	netIDChanged := d.HasChange("network_id") && !isNewResource
+	newNetID := d.Get("network_id").(string)
+	newNetIDKnown := d.NewValueKnown("network_id")
+	if len(newNetID) > 0 && newNetIDKnown {
+		netResp, err := networkAPI.GetNetwork(ctx, newNetID)
 		if err != nil {
 			return err
 		}
 
-		coordinatorNodeCount := d.Get("coordinator_node_count").(int)
-		if d.HasChange("coordinator_node_count") {
-			_, n := d.GetChange("coordinator_node_count")
-			coordinatorNodeCount = n.(int)
+		disablePublicAccess := d.Get("disable_public_access").(bool)
+		if disablePublicAccess && len(netResp.Network.VpcEndpointId) == 0 {
+			return errors.New("The current cluster does not support disabling public access, the VPC endpoint config could not be found.")
+		}
+
+		// Direction first. A revert (multi-AZ -> single-AZ) is illegal whatever the
+		// warehouses look like, and the single-AZ branch below would otherwise reject it
+		// with "distribution_policy must be empty" -- a message about the wrong thing,
+		// since the conversion pins a policy the config never asked for (see
+		// suppressPinnedPolicyDiff) and the user cannot clear it while the cluster is on a
+		// multi-AZ network.
+		if netIDChanged {
+			o, _ := d.GetChange("network_id")
+			oldNetResp, err := networkAPI.GetNetwork(ctx, o.(string))
+			if err != nil {
+				return fmt.Errorf("get cluster's current network (%s): %s", o.(string), err.Error())
+			}
+			if err := validateMultiAzConversionTarget(oldNetResp.Network, netResp.Network); err != nil {
+				return err
+			}
 		}
 
 		if netResp.Network.MultiAz {
 			if coordinatorNodeCount < 3 {
+				if netIDChanged {
+					return errors.New("multi-AZ conversion requires at least 3 coordinators; scale coordinator_node_count to 3 first")
+				}
 				return errors.New("in multi-AZ deployment mode, the number of coordinator nodes should be greater than or equal to 3")
 			}
-			for _, v := range warehouses {
-				vMap := v.(map[string]interface{})
-				if !usesDeploymentMode(vMap) && len(vMap["distribution_policy"].(string)) == 0 {
-					return errors.New("in multi-AZ deployment mode, the deployment_mode parameter of warehouse can not be empty")
+			// A multi-AZ network with an empty (or "specify_az") warehouse
+			// distribution_policy is a legal state: a single->multi conversion leaves
+			// warehouse policy untouched, and policy is managed independently at the
+			// warehouse level (celerdatabyoc_elastic_cluster_v2.warehouse /
+			// default_warehouse, or the change-distribution flow). Only the reverse
+			// direction (single-AZ network forbids a non-empty policy) is enforced below.
+			// Keeping that pinned state out of the plan's way is suppressPinnedPolicyDiff /
+			// suppressPinnedSpecifyAzDiff, on the two attributes themselves.
+
+			// specified_azs must reference AZ *names* that actually exist in the
+			// cluster network (e.g. "us-west-2a"), not AZ ids ("usw2-az1") or
+			// otherwise absent zones. When no specified_az matches a real subnet
+			// the backend silently marks every subnet as standby, so the compute
+			// nodes have no usable AZ, the deploy fails and the cluster is rolled
+			// back. Reject it here at plan time instead.
+			availableAZs := make(map[string]bool, len(netResp.Network.AZNetWorkInterfaces))
+			azNames := make([]string, 0, len(netResp.Network.AZNetWorkInterfaces))
+			for _, azNet := range netResp.Network.AZNetWorkInterfaces {
+				if azNet == nil || len(azNet.Az) == 0 {
+					continue
+				}
+				if !availableAZs[azNet.Az] {
+					azNames = append(azNames, azNet.Az)
+				}
+				availableAZs[azNet.Az] = true
+			}
+			// Skip when the backend returns no AZ interfaces, to avoid rejecting
+			// valid configs on incomplete network data.
+			if len(availableAZs) > 0 {
+				for i, v := range warehouses {
+					vMap := v.(map[string]interface{})
+					azs := toStringSlice(vMap["specified_azs"])
+					if len(azs) == 0 {
+						continue
+					}
+					whLabel := "default_warehouse"
+					if i > 0 {
+						whLabel = fmt.Sprintf("warehouse %q", vMap["name"].(string))
+					}
+					for _, az := range azs {
+						if !availableAZs[az] {
+							return fmt.Errorf("%s specified_azs contains %q, which is not an availability zone of network %q; valid AZs are %v", whLabel, az, d.Get("network_id").(string), azNames)
+						}
+					}
 				}
 			}
 		} else {
@@ -780,6 +941,16 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 					return errors.New("in single-AZ deployment mode, the deployment_mode parameter of warehouse must be empty")
 				}
 			}
+		}
+	} else if netIDChanged {
+		// network_id is changing to a value only known at apply time (e.g. a
+		// celerdatabyoc_aws_network created in the same plan). The target's AZ/subnet/
+		// security-group invariants can't be checked against a real network yet — that
+		// full re-validation (via validateMultiAzConversionTarget) happens in the Update
+		// pre-step once the target network_id is resolved. Only the structural,
+		// network-independent rule can be enforced now.
+		if coordinatorNodeCount < 3 {
+			return errors.New("multi-AZ conversion requires at least 3 coordinators; scale coordinator_node_count to 3 first")
 		}
 	}
 
@@ -831,10 +1002,14 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 		policy, azs := placement.policy, placement.specifiedAZs
 
 		var oldPlacement warehousePlacement
-		var oldCount, oldCngroupCount, oldCngroupSize int
+		// oldCount is the live node count the backend's distribution math runs on;
+		// oldDeclaredCount is what the user declared, which differs from it while
+		// auto scaling or scheduled scaling has moved the warehouse.
+		var oldCount, oldDeclaredCount, oldCngroupCount, oldCngroupSize int
 		if oldWhMap != nil {
 			oldPlacement = placementOf(oldWhMap)
-			oldCount, _ = oldWhMap["compute_node_count"].(int)
+			oldCount = liveNodeCount(oldWhMap)
+			oldDeclaredCount, _ = oldWhMap["compute_node_count"].(int)
 			oldCngroupCount, _ = oldWhMap["cngroup_count"].(int)
 			oldCngroupSize, _ = oldWhMap["cngroup_size"].(int)
 		}
@@ -892,7 +1067,9 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 		// the source cngroup_count is no longer the relevant divisor for
 		// those transitions.
 		azCountChanged := oldPolicy == MULTI_AZ && policy == MULTI_AZ && len(oldSpecifiedAZs) > 0 && len(oldSpecifiedAZs) != len(azs)
-		if oldCngroupCount > 0 && oldPolicy == policy && !azCountChanged && cnc != oldCount && cnc%oldCngroupCount != 0 {
+		// Skipped while auto scaling owns the count: the change is recorded, not applied.
+		if oldCngroupCount > 0 && oldPolicy == policy && !azCountChanged && cnc != oldDeclaredCount && cnc%oldCngroupCount != 0 &&
+			!autoScalingOwnsNodeCount(oldWhMap, vMap) {
 			return fmt.Errorf("%s compute_node_count %d must be a multiple of current cngroup_count %d", whLabel, cnc, oldCngroupCount)
 		}
 
@@ -1095,18 +1272,14 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 		return fmt.Errorf("when modify `global_session_variables` [from %s to %s], field `expected_cluster_state` should change to:%s", o, n, cluster.ClusterStateRunning)
 	}
 
-	clusterTagSet := make(map[string]bool)
 	if v, ok := d.GetOk("resource_tags"); ok {
 		for k := range v.(map[string]interface{}) {
 			if IsInternalTagKeys(csp, k) {
 				return fmt.Errorf("cluster tag key %s is reserved for internal use and cannot be set", k)
 			}
-
-			clusterTagSet[k] = true
 		}
 	}
 
-	whTagSet := make(map[string]bool)
 	if v, ok := d.GetOk("default_warehouse"); ok {
 		defArr := v.([]interface{})
 		if len(defArr) > 0 {
@@ -1116,7 +1289,6 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 					if IsInternalTagKeys(csp, k) {
 						return fmt.Errorf("default warehouse tag key %s is reserved for internal use and cannot be set", k)
 					}
-					whTagSet[k] = true
 				}
 			}
 		}
@@ -1131,16 +1303,8 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 					if IsInternalTagKeys(csp, k) {
 						return fmt.Errorf("warehouse:%s tag key %s is reserved for internal use and cannot be set", whName, k)
 					}
-
-					whTagSet[k] = true
 				}
 			}
-		}
-	}
-
-	for k := range whTagSet {
-		if clusterTagSet[k] {
-			return fmt.Errorf("tag key %s is duplicated between cluster tags and warehouse tags", k)
 		}
 	}
 
@@ -1154,37 +1318,57 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 	// truth from backend post-apply.
 	markWarehouseCngroupUnknown(d)
 
-	err2 := SchedulingPolicyParamCheck(d)
-	return err2
+	if err := SchedulingPolicyParamCheck(d); err != nil {
+		return err
+	}
+
+	return WarehouseScheduledScalingPolicyParamCheck(d)
 }
 
 func markWarehouseCngroupUnknown(d *schema.ResourceDiff) {
-	cngroupTriggers := []string{"deployment_mode", "distribution_policy", "specified_azs", "compute_node_count"}
-
 	if d.HasChange("default_warehouse") {
-		for _, f := range cngroupTriggers {
-			if d.HasChange("default_warehouse.0." + f) {
-				_ = d.SetNewComputed("default_warehouse.0.cngroup_count")
-				_ = d.SetNewComputed("default_warehouse.0.cngroup_size")
-				break
-			}
-		}
+		o, n := d.GetChange("default_warehouse")
+		markWarehouseNodeFieldsUnknown(d, "default_warehouse.0", firstBlock(o), firstBlock(n))
 	}
 
 	if d.HasChange("warehouse") {
-		whs, ok := d.Get("warehouse").([]interface{})
-		if !ok {
-			return
-		}
-		for i := range whs {
-			for _, f := range cngroupTriggers {
-				if d.HasChange(fmt.Sprintf("warehouse.%d.%s", i, f)) {
-					_ = d.SetNewComputed(fmt.Sprintf("warehouse.%d.cngroup_count", i))
-					_ = d.SetNewComputed(fmt.Sprintf("warehouse.%d.cngroup_size", i))
-					break
-				}
+		o, n := d.GetChange("warehouse")
+		oldWhs, _ := o.([]interface{})
+		newWhs, _ := n.([]interface{})
+		for i, item := range newWhs {
+			newWh, ok := item.(map[string]interface{})
+			if !ok {
+				continue
 			}
+			oldWh := findWarehouseByName(oldWhs, newWh["name"].(string))
+			markWarehouseNodeFieldsUnknown(d, fmt.Sprintf("warehouse.%d", i), oldWh, newWh)
 		}
+	}
+}
+
+// markWarehouseNodeFieldsUnknown marks the backend-derived node fields of the
+// warehouse at prefix Unknown when the apply will move its nodes.
+func markWarehouseNodeFieldsUnknown(d *schema.ResourceDiff, prefix string, oldWh, newWh map[string]interface{}) {
+	triggers := []string{"deployment_mode", "distribution_policy", "specified_azs"}
+	// A count change left to the autoscaler resizes nothing.
+	if !autoScalingOwnsNodeCount(oldWh, newWh) {
+		triggers = append(triggers, "compute_node_count")
+	}
+
+	nodesMove := false
+	for _, f := range triggers {
+		if d.HasChange(prefix + "." + f) {
+			nodesMove = true
+			break
+		}
+	}
+	if nodesMove {
+		_ = d.SetNewComputed(prefix + ".cngroup_count")
+		_ = d.SetNewComputed(prefix + ".cngroup_size")
+	}
+	// Disabling auto scaling converges the live count to the declared one.
+	if nodesMove || d.HasChange(prefix+".auto_scaling_policy") {
+		_ = d.SetNewComputed(prefix + ".effective_compute_node_count")
 	}
 }
 
@@ -1209,6 +1393,9 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 		RunScriptsTimeout:            int32(d.Get("run_scripts_timeout").(int)),
 		EnabledTerminationProtection: d.Get("enabled_termination_protection").(bool),
 		TableNameCaseInsensitive:     d.Get("table_name_case_insensitive").(bool),
+		SkipInitScriptFailure:        expandSkipInitScriptFailure(d.GetRawConfig()),
+		ReleaseVersion:               common.NormalizeReleaseVersion(d.Get("release_version").(string)),
+		DisablePublicAccess:          d.Get("disable_public_access").(bool),
 	}
 
 	netResp, err := networkAPI.GetNetwork(ctx, d.Get("network_id").(string))
@@ -1365,35 +1552,51 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 		},
 	})
 	if err != nil {
-		diags = append(diags, diag.Diagnostic{
-			Severity: diag.Warning,
-			Summary:  "Operation state not complete",
-			Detail:   fmt.Sprintf("waiting for cluster (%s) change complete failed errMsg: %s", d.Id(), err.Error()),
-		})
-		return diags
+		return diag.FromErr(fmt.Errorf("waiting for cluster (%s) change complete: %s", d.Id(), err))
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		d.SetId("")
-		return diag.FromErr(errors.New(stateResp.AbnormalReason))
+		return diag.FromErr(abnormalErr(clusterId, "deploying the cluster", stateResp.AbnormalReason))
 	}
 	log.Printf("[DEBUG] deploy succeeded, action id:%s cluster id:%s]", resp.ActionID, resp.ClusterID)
 
+	// The wait above is keyed by action id and reflects the deploy *order* state,
+	// which reads Running as soon as the order is created. Follow-up operations
+	// (e.g. CreateWarehouse) are validated by the backend against the cluster's
+	// real state, which can still lag as Deploying/Abnormal for a short window.
+	// Re-wait by cluster id so that state is Running before continuing.
+	if _, err := waitClusterRunningByClusterID(ctx, clusterAPI, clusterId, common.DeployOrScaleClusterTimeout); err != nil {
+		return diag.FromErr(err)
+	}
+
+	// SetVolumeAutoScalingConfig is rejected by the control plane on some clouds
+	// (azure). Returning that error used to abort create here and skip every
+	// step below (node configs, warehouses, RunScripts, ranger config, ...) on a
+	// cluster that was already deployed, so on those clouds the call is skipped.
+	csp := d.Get("csp").(string)
 	if v, ok := d.GetOk("coordinator_node_volume_autoscaling"); ok {
 		yamlConfig := v.([]interface{})[0].(map[string]interface{})
 		autoscalingConfig, err := getVolumeAutoscalingFromYaml(yamlConfig)
 		if err != nil {
 			return diag.FromErr(fmt.Errorf("[DEBUG] failed to parse coordinator node volume autoscaling config, err:%w", err))
 		}
-		autoscalingConfig.ModuleType = cluster.ModuleTypeNumber_MODULE_TYPE_FE
-		err = clusterAPI.SetVolumeAutoScalingConfig(ctx, &cluster.SetVolumeAutoScalingConfigsReq{
-			ClusterId:                clusterId,
-			VolumeAutoscalingConfigs: []*cluster.VolumeAutoScalingConfig{autoscalingConfig},
-		})
-		if err != nil {
-			return diag.FromErr(fmt.Errorf("cluster (%s) failed to update coordinator node volume autoscaling config: %w", d.Id(), err))
+		if !volumeAutoscalingSupported(csp) {
+			// enable = false already matches the cluster; only a requested
+			// enable is being dropped, so only that is worth telling the user.
+			if autoscalingConfig.Enable {
+				diags = append(diags, volumeAutoscalingUnsupportedWarning(csp))
+			}
+		} else {
+			autoscalingConfig.ModuleType = cluster.ModuleTypeNumber_MODULE_TYPE_FE
+			err = clusterAPI.SetVolumeAutoScalingConfig(ctx, &cluster.SetVolumeAutoScalingConfigsReq{
+				ClusterId:                clusterId,
+				VolumeAutoscalingConfigs: []*cluster.VolumeAutoScalingConfig{autoscalingConfig},
+			})
+			if err != nil {
+				return diag.FromErr(fmt.Errorf("cluster (%s) failed to update coordinator node volume autoscaling config: %w", d.Id(), err))
+			}
 		}
-	} else {
+	} else if volumeAutoscalingSupported(csp) {
 		// If the user does not configure volume autoscaling, it will be enabled by default.
 		autoscalingConfig := &cluster.VolumeAutoScalingConfig{
 			Enable:                     true,
@@ -1505,7 +1708,7 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 			if err != nil {
 				return diag.Diagnostics{
 					diag.Diagnostic{
-						Severity: diag.Warning,
+						Severity: diag.Error,
 						Summary:  fmt.Sprintf("Failed to save scheduling policy[%s], please retry again!", m["policy_name"].(string)),
 						Detail:   err.Error(),
 					},
@@ -1522,12 +1725,17 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 			log.Printf("[ERROR] %s", msg)
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  fmt.Sprintf("Config warehouse[%s] auto-scaling configuration failed", DEFAULT_WAREHOUSE_NAME),
 					Detail:   msg,
 				},
 			}
 		}
+	}
+
+	if errDiag := SaveWarehouseScheduledScalingPolicies(ctx, clusterAPI, clusterId, defaultWarehouseId,
+		DEFAULT_WAREHOUSE_NAME, defaultWhMap["scheduled_scaling_policy"]); errDiag != nil {
+		return errDiag
 	}
 
 	// create normal warehouses
@@ -1536,7 +1744,7 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 		if errDiag != nil {
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  fmt.Sprintf("Create warehouse[%s] failed. %s", v["name"].(string), errDiag[0].Summary),
 					Detail:   errDiag[0].Detail,
 				},
@@ -1560,13 +1768,19 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 		}
 	}
 
+	// Reconcile audit loader plugin state (post-install operation)
+	desiredEnabled := d.Get("audit_loader_plugin_enabled").(bool)
+	if _, err := reconcileAuditLoaderPlugin(ctx, clusterAPI, clusterId, desiredEnabled, string(cluster.ClusterStateRunning)); err != nil {
+		return diag.FromErr(fmt.Errorf("cluster (%s) %s", clusterId, err.Error()))
+	}
+
 	if d.Get("expected_cluster_state").(string) == string(cluster.ClusterStateSuspended) {
 		warningDiag := UpdateClusterState(ctx, clusterAPI, d.Get("id").(string), string(cluster.ClusterStateRunning), string(cluster.ClusterStateSuspended))
 		if warningDiag != nil {
-			return warningDiag
+			return append(diags, warningDiag...)
 		}
 	}
-	return resourceElasticClusterV2Read(ctx, d, m)
+	return append(diags, resourceElasticClusterV2Read(ctx, d, m)...)
 }
 
 func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -1577,10 +1791,14 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 	networkAPI := network.NewNetworkAPI(c)
 	log.Printf("[DEBUG] resourceElasticClusterV2Read cluster id:%s", clusterId)
 	var diags diag.Diagnostics
+	// Refresh blocks here while the cluster is in a transitional state (e.g. Scaling),
+	// so log it to make a long wait distinguishable from a hang.
+	waitTimeout := 30 * time.Minute
+	log.Printf("[INFO] waiting for cluster[%s] to reach a stable state before reading (timeout: %s)", clusterId, waitTimeout)
 	stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
 		clusterAPI: clusterAPI,
 		clusterID:  clusterId,
-		timeout:    30 * time.Minute,
+		timeout:    waitTimeout,
 		pendingStates: []string{
 			string(cluster.ClusterStateDeploying),
 			string(cluster.ClusterStateScaling),
@@ -1599,6 +1817,7 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("waiting for cluster (%s) change complete: %s", d.Id(), err))
 	}
+	log.Printf("[INFO] cluster[%s] reached stable state: %s", clusterId, stateResp.ClusterState)
 
 	if stateResp.ClusterState == string(cluster.ClusterStateReleased) {
 		log.Printf("[WARN] Cluster (%s) not found, removing from state", d.Id())
@@ -1688,6 +1907,7 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 	})
 	if err != nil {
 		log.Printf("[ERROR] query cluster ranger config failed, err:%+v", err)
+		return diag.FromErr(err)
 	}
 
 	tableNameCaseInsensitive, err := clusterAPI.GetClusterTableNameCaseInsensitive(ctx, &cluster.GetClusterTableNameCaseInsensitiveReq{ClusterId: clusterId})
@@ -1696,7 +1916,15 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 		return diag.FromErr(err)
 	}
 
+	if diags := readSkipInitScriptFailure(ctx, clusterAPI, d, clusterId); diags != nil {
+		return diags
+	}
+
+	disablePublicAccess := resp.Cluster.DisablePublicAccess
+
+	d.Set("disable_public_access", disablePublicAccess)
 	d.Set("cluster_state", string(resp.Cluster.ClusterState))
+	d.Set("cluster_version", resp.Cluster.ClusterVersion)
 	d.Set("expected_cluster_state", string(resp.Cluster.ClusterState))
 	d.Set("cluster_name", resp.Cluster.ClusterName)
 	d.Set("data_credential_id", resp.Cluster.DataCredID)
@@ -1727,17 +1955,15 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 		}
 	}
 	d.Set("resource_tags", tags)
-	if len(resp.Cluster.LdapSslCerts) > 0 {
-		d.Set("ldap_ssl_certs", resp.Cluster.LdapSslCerts)
-	}
-	if len(resp.Cluster.RangerCertsDirPath) > 0 {
-		d.Set("ranger_certs_dir", resp.Cluster.RangerCertsDirPath)
-	}
+	d.Set("ldap_ssl_certs", resp.Cluster.LdapSslCerts)
+	d.Set("ranger_certs_dir", resp.Cluster.RangerCertsDirPath)
 
 	default_warehouses := make([]map[string]interface{}, 0)
 	normal_warehouses := make([]map[string]interface{}, 0)
 
 	warehouseExternalInfo := make(map[string]interface{}, 0)
+
+	configuredSchedulePolicyNames := ConfiguredWarehouseSchedulePolicyNames(d)
 
 	for _, v := range resp.Cluster.Warehouses {
 		if v.Deleted {
@@ -1756,7 +1982,9 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 		whMap := make(map[string]interface{}, 0)
 		whMap["name"] = warehouseName
 		whMap["compute_node_size"] = v.Module.InstanceType
-		whMap["compute_node_count"] = v.Module.Num
+		liveCount := int(v.Module.Num)
+		whMap["compute_node_count"] = liveCount
+		whMap["effective_compute_node_count"] = liveCount
 		// Backend reports cngroup_count but not cngroup_size; derive size locally
 		// to keep the field truthful (size = total nodes / cngroup count).
 		cngroupSize := 0
@@ -1791,7 +2019,7 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 			log.Printf("[ERROR] Query warehouse auto scaling config failed, warehouseId:%s", warehouseId)
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  fmt.Sprintf("Failed to get warehouse auto scaling config, warehouseId:[%s] ", warehouseId),
 					Detail:   err.Error(),
 				},
@@ -1802,6 +2030,30 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 		if policy != nil && policy.State {
 			bytes, _ := json.Marshal(policy)
 			whMap["auto_scaling_policy"] = string(bytes)
+		}
+
+		schedulePolicies, schedulePolicyExtraInfo, err := ListWarehouseScheduledScalingPolicies(ctx, clusterAPI,
+			warehouseId, configuredSchedulePolicyNames[warehouseName])
+		if err != nil {
+			log.Printf("[ERROR] Query warehouse scheduled scaling policy failed, warehouseId:%s", warehouseId)
+			return diag.Diagnostics{
+				diag.Diagnostic{
+					Severity: diag.Error,
+					Summary:  fmt.Sprintf("Failed to get warehouse scheduled scaling policy, warehouseId:[%s] ", warehouseId),
+					Detail:   err.Error(),
+				},
+			}
+		}
+		whMap["scheduled_scaling_policy"] = schedulePolicies
+		whMap["scheduled_scaling_policy_extra_info"] = schedulePolicyExtraInfo
+
+		// While auto scaling or scheduled scaling resizes the warehouse, keep the
+		// declared count so the backend's moves do not surface as a plan diff;
+		// effective_compute_node_count still reports the live count.
+		if (policy != nil && policy.State) || hasEnabledSchedulePolicy(schedulePolicies) {
+			if declared, ok := priorDeclaredNodeCount(d, isDefaultWarehouse, warehouseName); ok {
+				whMap["compute_node_count"] = declared
+			}
 		}
 
 		computeNodeConfigsResp, err := clusterAPI.GetCustomConfig(ctx, &cluster.ListCustomConfigReq{
@@ -1826,7 +2078,7 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 				log.Printf("[ERROR] Query warehouse idle suspend config failed, warehouseId:%s", warehouseId)
 				return diag.Diagnostics{
 					diag.Diagnostic{
-						Severity: diag.Warning,
+						Severity: diag.Error,
 						Summary:  fmt.Sprintf("Failed to get warehouse idle suspend config, warehouseId:[%s] ", warehouseId),
 						Detail:   err.Error(),
 					},
@@ -1881,9 +2133,7 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 	d.Set("warehouse", normal_warehouses)
 	d.Set("warehouse_external_info", warehouseExternalInfo)
 
-	if len(coordinatorNodeConfigsResp.Configs) > 0 {
-		d.Set("coordinator_node_configs", coordinatorNodeConfigsResp.Configs)
-	}
+	d.Set("coordinator_node_configs", coordinatorNodeConfigsResp.Configs)
 
 	feModule := resp.Cluster.FeModule
 	if !feModule.IsInstanceStore {
@@ -1910,10 +2160,6 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 		}
 	}
 
-	if len(coordinatorNodeConfigsResp.Configs) > 0 {
-		d.Set("coordinator_node_configs", coordinatorNodeConfigsResp.Configs)
-	}
-
 	if len(globalSessionVariables) > 0 {
 		d.Set("global_session_variables", globalSessionVariables)
 	}
@@ -1926,6 +2172,20 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 	d.Set("enabled_termination_protection", terminationProtection.Enabled)
 	d.Set("enabled_arrow_flight", arrowFlight.Enabled)
 	d.Set("table_name_case_insensitive", tableNameCaseInsensitive.Enabled)
+
+	// Check actual audit loader plugin status (don't reconcile here, just report actual state)
+	checkResp, err := clusterAPI.CheckAuditLoaderPlugin(ctx, &cluster.CheckAuditLoaderPluginReq{
+		ClusterID: clusterId,
+	})
+	if err != nil {
+		log.Printf("[WARN] Failed to check audit loader plugin status: %s", err.Error())
+		// If we can't check, leave state unchanged
+	} else {
+		actualInstalled := checkResp.Installed
+		log.Printf("[DEBUG] Audit loader plugin actual state for cluster %s: installed=%t", clusterId, actualInstalled)
+		// Always set to actual state - this will trigger Update if config differs
+		d.Set("audit_loader_plugin_enabled", actualInstalled)
+	}
 
 	if len(rangerConfigResp.Configs) > 0 {
 		d.Set("ranger_config_id", rangerConfigResp.Configs["biz_id"])
@@ -2013,12 +2273,16 @@ func elasticClusterV2NeedUnlock(d *schema.ResourceData) bool {
 }
 
 func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
-	var immutableFields = []string{"csp", "region", "cluster_name", "default_admin_password", "data_credential_id", "deployment_credential_id", "network_id", "query_port"}
+	var immutableFields = []string{"csp", "region", "cluster_name", "data_credential_id", "deployment_credential_id", "query_port"}
 	for _, f := range immutableFields {
 		if d.HasChange(f) && !d.IsNewResource() {
 			return diag.FromErr(fmt.Errorf("the `%s` field is not allowed to be modified", f))
 		}
 	}
+	// network_id is no longer in immutableFields: it may change to convert a
+	// single-AZ cluster to multi-AZ. The directed guard (single-AZ -> multi-AZ only;
+	// every other direction stays a hard error) is enforced below, together with the
+	// conversion itself, right before netResp is fetched for the warehouse handlers.
 
 	c := m.(*client.CelerdataClient)
 
@@ -2057,7 +2321,7 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		return diag.FromErr(errors.New(stateResp.AbnormalReason))
+		return diag.FromErr(abnormalErr(clusterId, "changing the cluster state", stateResp.AbnormalReason))
 	}
 
 	// Top-level flags (config-ish, must run before REDUCE so reductions see the right state)
@@ -2083,6 +2347,19 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		}
 	}
 
+	if d.HasChange("disable_public_access") && !d.IsNewResource() {
+
+		disablePublicAccess := d.Get("disable_public_access").(bool)
+		err := clusterAPI.ChangeClusterPublicAccessConfig(ctx, &cluster.ChangeClusterPublicAccessConfigReq{
+			ClusterId: clusterId,
+			Enable:    !disablePublicAccess,
+		})
+
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("cluster (%s) failed to change public access config: %s", d.Id(), err.Error()))
+		}
+	}
+
 	var diags diag.Diagnostics
 	if needResume(d) {
 		o, n := d.GetChange("expected_cluster_state")
@@ -2096,6 +2373,13 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		err := clusterAPI.UnlockFreeTier(ctx, clusterId)
 		if err != nil {
 			return diag.FromErr(fmt.Errorf("cluster (%s) failed to unlock free tier: %s", d.Id(), err.Error()))
+		}
+	}
+
+	if d.HasChange("default_admin_password") && !d.IsNewResource() {
+		errDiag := ChangeAdminPassword(ctx, clusterAPI, d)
+		if errDiag != nil {
+			return errDiag
 		}
 	}
 
@@ -2114,9 +2398,12 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		return diags
 	}
 
-	if diags := handleScaleInWarehouses(ctx, d, clusterAPI, clusterId); diags != nil {
-		return diags
+	// May carry warnings for count changes left to an active autoscaler.
+	scaleDiags := handleScaleInWarehouses(ctx, d, clusterAPI, clusterId)
+	if scaleDiags.HasError() {
+		return scaleDiags
 	}
+	diags = append(diags, scaleDiags...)
 
 	// ---- CONFIG ----
 	if d.HasChange("global_session_variables") && !d.IsNewResource() {
@@ -2177,6 +2464,31 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(fmt.Errorf("`table_name_case_insensitive` of cluster (%s) cannot be modifeid after the cluster is created", d.Id()))
 	}
 
+	if diags := updateSkipInitScriptFailure(ctx, clusterAPI, d, clusterId); diags != nil {
+		return diags
+	}
+
+	if d.HasChange("release_version") && !d.IsNewResource() {
+		return diag.FromErr(fmt.Errorf("`release_version` of cluster (%s) cannot be modified after the cluster is created", d.Id()))
+	}
+
+	// Always reconcile audit loader plugin to ensure actual state matches desired config
+	// This handles both explicit config changes and any state drift
+	if !d.IsNewResource() {
+		desiredEnabled := d.Get("audit_loader_plugin_enabled").(bool)
+		log.Printf("[DEBUG] Reconciling audit loader plugin for cluster %s: desired=%t", clusterId, desiredEnabled)
+		if _, err := reconcileAuditLoaderPlugin(ctx, clusterAPI, clusterId, desiredEnabled, stateResp.ClusterState); err != nil {
+			return diag.FromErr(fmt.Errorf("cluster (%s) %s", d.Id(), err.Error()))
+		}
+	}
+
+	if elasticClusterV2NeedUnlock(d) {
+		err := clusterAPI.UnlockFreeTier(ctx, clusterId)
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("cluster (%s) failed to unlock free tier: %s", d.Id(), err.Error()))
+		}
+	}
+
 	if d.HasChange("coordinator_node_volume_config") {
 		if diags := handleFEVolumeConfigChange(ctx, d, clusterAPI, clusterId); diags != nil {
 			return diags
@@ -2200,13 +2512,20 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 			}
 		}
 
-		autoscalingConfig.ModuleType = cluster.ModuleTypeNumber_MODULE_TYPE_FE
-		err = clusterAPI.SetVolumeAutoScalingConfig(ctx, &cluster.SetVolumeAutoScalingConfigsReq{
-			ClusterId:                clusterId,
-			VolumeAutoscalingConfigs: []*cluster.VolumeAutoScalingConfig{autoscalingConfig},
-		})
-		if err != nil {
-			return diag.FromErr(fmt.Errorf("cluster (%s) failed to update coordinator node volume autoscaling config: %s", d.Id(), err.Error()))
+		if csp := d.Get("csp").(string); !volumeAutoscalingSupported(csp) {
+			// Same as create: the control plane rejects the call here.
+			if autoscalingConfig.Enable {
+				diags = append(diags, volumeAutoscalingUnsupportedWarning(csp))
+			}
+		} else {
+			autoscalingConfig.ModuleType = cluster.ModuleTypeNumber_MODULE_TYPE_FE
+			err = clusterAPI.SetVolumeAutoScalingConfig(ctx, &cluster.SetVolumeAutoScalingConfigsReq{
+				ClusterId:                clusterId,
+				VolumeAutoscalingConfigs: []*cluster.VolumeAutoScalingConfig{autoscalingConfig},
+			})
+			if err != nil {
+				return diag.FromErr(fmt.Errorf("cluster (%s) failed to update coordinator node volume autoscaling config: %s", d.Id(), err.Error()))
+			}
 		}
 	}
 
@@ -2225,6 +2544,75 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 	// ---- MODIFY (size + AMI, merged when both change) ----
 	feScaleUpChanged := d.HasChange("coordinator_node_size") && !d.IsNewResource()
 	customAmiChanged := d.HasChange("custom_ami.0.ami") && !d.IsNewResource()
+
+	// Single-AZ -> multi-AZ conversion pre-step. This is the directed guard for
+	// network_id changes (immutableFields no longer includes it): re-validate every
+	// invariant against live data (plan-time validation in customizeEl2Diff can go
+	// stale between plan and apply, and can't validate at all when the target
+	// network_id was unknown at plan time), then drive the backend conversion and wait
+	// for it to land before any of the warehouse-handling code below runs against the
+	// (post-conversion) target network.
+	if d.HasChange("network_id") && !d.IsNewResource() {
+		oldNetID, newNetID := d.GetChange("network_id")
+
+		oldNetResp, err := networkAPI.GetNetwork(ctx, oldNetID.(string))
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("get cluster's current network (%s): %s", oldNetID.(string), err.Error()))
+		}
+		newNetResp, err := networkAPI.GetNetwork(ctx, newNetID.(string))
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("get target network (%s): %s", newNetID.(string), err.Error()))
+		}
+		if err := validateMultiAzConversionTarget(oldNetResp.Network, newNetResp.Network); err != nil {
+			return diag.FromErr(err)
+		}
+		if d.Get("coordinator_node_count").(int) < 3 {
+			return diag.FromErr(errors.New("multi-AZ conversion requires at least 3 coordinators; scale coordinator_node_count to 3 first"))
+		}
+
+		convResp, err := clusterAPI.ConvertClusterToMultiAz(ctx, &cluster.ConvertClusterToMultiAzReq{
+			ClusterID: clusterId,
+			NetworkID: newNetID.(string),
+		})
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("cluster (%s) failed to convert to multi-AZ: %s", clusterId, err.Error()))
+		}
+
+		convStateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
+			clusterAPI: clusterAPI,
+			clusterID:  clusterId,
+			actionID:   convResp.OrderID,
+			timeout:    common.DeployOrScaleClusterTimeout,
+			pendingStates: []string{
+				string(cluster.ClusterStateDeploying),
+				string(cluster.ClusterStateScaling),
+				string(cluster.ClusterStateResuming),
+				string(cluster.ClusterStateSuspending),
+				string(cluster.ClusterStateReleasing),
+				string(cluster.ClusterStateUpdating),
+			},
+			targetStates: []string{
+				string(cluster.ClusterStateRunning),
+				string(cluster.ClusterStateSuspended),
+				string(cluster.ClusterStateAbnormal),
+				string(cluster.ClusterStateReleased),
+			},
+		})
+		if err != nil {
+			return diag.FromErr(fmt.Errorf("waiting for cluster (%s) multi-AZ conversion to complete: %s", clusterId, err))
+		}
+		if convStateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
+			return diag.FromErr(fmt.Errorf("cluster (%s) became abnormal during multi-AZ conversion: %s", clusterId, convStateResp.AbnormalReason))
+		}
+		if convStateResp.ClusterState == string(cluster.ClusterStateReleased) {
+			d.SetId("")
+			return diag.FromErr(fmt.Errorf("cluster (%s) not found after multi-AZ conversion", clusterId))
+		}
+		// On any earlier failure in this block, the backend's conversion executor never
+		// ran (or its rebind is all-or-nothing/idempotent per the conversion contract),
+		// so network_id in state stays at its pre-conversion value; the next Read
+		// resyncs it from the backend either way (self-healing on retry).
+	}
 
 	netResp, err := networkAPI.GetNetwork(ctx, d.Get("network_id").(string))
 	if err != nil {
@@ -2266,9 +2654,12 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		return diags
 	}
 
-	if diags := handleScaleOutWarehouses(ctx, d, clusterAPI, clusterId); diags != nil {
-		return diags
+	// May carry warnings for count changes left to an active autoscaler.
+	scaleDiags = handleScaleOutWarehouses(ctx, d, clusterAPI, clusterId)
+	if scaleDiags.HasError() {
+		return scaleDiags
 	}
+	diags = append(diags, scaleDiags...)
 
 	if diags := handleSuspendWarehouses(ctx, d, clusterAPI, clusterId); diags != nil {
 		return diags
@@ -2431,7 +2822,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		}
 
 		if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-			return diag.FromErr(errors.New(stateResp.AbnormalReason))
+			return diag.FromErr(abnormalErr(clusterId, "creating warehouse", stateResp.AbnormalReason))
 		}
 	}
 
@@ -2443,12 +2834,17 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 			log.Printf("[ERROR] %s", msg)
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  fmt.Sprintf("Config warehouse[%s] auto-scaling configuration failed", warehouseName),
 					Detail:   msg,
 				},
 			}
 		}
+	}
+
+	if errDiag := SaveWarehouseScheduledScalingPolicies(ctx, clusterAPI, clusterId, warehouseId,
+		warehouseName, whParamMap["scheduled_scaling_policy"]); errDiag != nil {
+		return errDiag
 	}
 
 	if v, ok := whParamMap["compute_node_configs"]; ok && len(whParamMap["compute_node_configs"].(map[string]interface{})) > 0 {
@@ -2477,7 +2873,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		if err != nil {
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  summary,
 					Detail:   err.Error(),
 				},
@@ -2508,7 +2904,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 			if err != nil {
 				return diag.Diagnostics{
 					diag.Diagnostic{
-						Severity: diag.Warning,
+						Severity: diag.Error,
 						Summary:  summary,
 						Detail:   fmt.Sprintf("%s. errMsg:%s", summary, err.Error()),
 					},
@@ -2518,7 +2914,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 			if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
 				return diag.Diagnostics{
 					diag.Diagnostic{
-						Severity: diag.Warning,
+						Severity: diag.Error,
 						Summary:  summary,
 						Detail:   fmt.Sprintf("%s. errMsg:%s", summary, stateResp.AbnormalReason),
 					},
@@ -2537,7 +2933,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		if err != nil {
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  fmt.Sprintf("Config warehouse[%s] idle config failed", warehouseName),
 					Detail:   err.Error(),
 				},
@@ -2561,8 +2957,8 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 
 	warehouseName := newParamMap["name"].(string)
 
-	placement := placementOf(newParamMap)
-	if multiAz && !placement.equal(placementOf(oldParamMap)) {
+	placement, oldPlacement := placementOf(newParamMap), placementOf(oldParamMap)
+	if multiAz && oldPlacement.needsChangeTo(placement) {
 		computeNodeCount := uint32(newParamMap["compute_node_count"].(int))
 		resp, err := clusterAPI.ChangeWarehouseDistribution(ctx, &cluster.ChangeWarehouseDistributionReq{
 			WarehouseID:        warehouseId,
@@ -2571,35 +2967,43 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			SpecifiedAZs:       placement.specifiedAZs,
 			ComputeNodeCount:   computeNodeCount,
 		})
+		if isNoDistributionChange(err) {
+			// The warehouse is already there, but the state could not say so: a
+			// block in the deprecated form does not show the AZs of a Node warehouse.
+			log.Printf("[INFO] warehouse %s is already distributed as declared: %v", warehouseName, placement)
+			resp, err = nil, nil
+		}
 		if err != nil {
 			return diag.FromErr(fmt.Errorf("failed to change warehouse distribution, clusterId:%s warehouseId:%s, errMsg:%s", clusterId, warehouseId, err.Error()))
 		}
 
-		stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
-			clusterAPI: clusterAPI,
-			clusterID:  clusterId,
-			actionID:   resp.InfraActionId,
-			timeout:    common.DeployOrScaleClusterTimeout,
-			pendingStates: []string{
-				string(cluster.ClusterStateDeploying),
-				string(cluster.ClusterStateScaling),
-				string(cluster.ClusterStateResuming),
-				string(cluster.ClusterStateSuspending),
-				string(cluster.ClusterStateReleasing),
-				string(cluster.ClusterStateUpdating),
-			},
-			targetStates: []string{
-				string(cluster.ClusterStateRunning),
-				string(cluster.ClusterStateAbnormal),
-			},
-		})
+		if resp != nil {
+			stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
+				clusterAPI: clusterAPI,
+				clusterID:  clusterId,
+				actionID:   resp.InfraActionId,
+				timeout:    common.DeployOrScaleClusterTimeout,
+				pendingStates: []string{
+					string(cluster.ClusterStateDeploying),
+					string(cluster.ClusterStateScaling),
+					string(cluster.ClusterStateResuming),
+					string(cluster.ClusterStateSuspending),
+					string(cluster.ClusterStateReleasing),
+					string(cluster.ClusterStateUpdating),
+				},
+				targetStates: []string{
+					string(cluster.ClusterStateRunning),
+					string(cluster.ClusterStateAbnormal),
+				},
+			})
 
-		if err != nil {
-			return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, err.Error()))
-		}
+			if err != nil {
+				return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, err.Error()))
+			}
 
-		if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-			return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, stateResp.AbnormalReason))
+			if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
+				return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, stateResp.AbnormalReason))
+			}
 		}
 	}
 
@@ -2682,7 +3086,7 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			}
 
 			if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-				return diag.FromErr(errors.New(stateResp.AbnormalReason))
+				return diag.FromErr(abnormalErr(clusterId, "updating warehouse", stateResp.AbnormalReason))
 			}
 		}
 	} else if req.customAmiChanged {
@@ -2820,7 +3224,7 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			if err != nil {
 				return diag.Diagnostics{
 					diag.Diagnostic{
-						Severity: diag.Warning,
+						Severity: diag.Error,
 						Summary:  "Config warehouse idle config failed",
 						Detail:   err.Error(),
 					},
@@ -2908,13 +3312,40 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			if err != nil {
 				return diag.Diagnostics{
 					diag.Diagnostic{
-						Severity: diag.Warning,
+						Severity: diag.Error,
 						Summary:  "Delete warehouse auto scaling config failed",
 						Detail:   err.Error(),
 					},
 				}
 			}
+
+			// The autoscaler may have left the live count away from the declared
+			// one; converge now rather than on the next apply. A declared change was
+			// already sent by handleScaleWarehouses, and a distribution change
+			// that carries the count itself needs nothing more; an enabled scheduled policy still owns it.
+			declared := newParamMap["compute_node_count"].(int)
+			live := liveNodeCount(oldParamMap)
+			if declared == oldParamMap["compute_node_count"].(int) && declared != live && live > 0 &&
+				!(multiAz && oldPlacement.changeSetsNodeCount(placement)) &&
+				!hasEnabledSchedulePolicy(newParamMap["scheduled_scaling_policy"]) {
+				if err := scaleWarehouseNum(ctx, clusterAPI, clusterId, warehouseId, int32(declared)); err != nil {
+					return diag.FromErr(err)
+				}
+			}
 		}
+	}
+
+	// Modify scheduled scaling policies. The policy ids live in the computed
+	// extra info recorded by the last Read.
+	schedulePolicyExtraInfo := make(map[string]string)
+	if v, ok := oldParamMap["scheduled_scaling_policy_extra_info"]; ok && v != nil {
+		for k, id := range v.(map[string]interface{}) {
+			schedulePolicyExtraInfo[k] = id.(string)
+		}
+	}
+	if errDiag := HandleChangedWarehouseScheduledScalingPolicy(ctx, clusterAPI, clusterId, warehouseId, warehouseName,
+		oldParamMap["scheduled_scaling_policy"], newParamMap["scheduled_scaling_policy"], schedulePolicyExtraInfo); errDiag != nil {
+		return errDiag
 	}
 
 	return nil
@@ -2959,7 +3390,7 @@ func deleteWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		}
 
 		if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-			return diag.FromErr(errors.New(stateResp.AbnormalReason))
+			return diag.FromErr(abnormalErr(clusterId, "deleting warehouse", stateResp.AbnormalReason))
 		}
 	}
 	return diags
@@ -2972,7 +3403,7 @@ func suspendWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, clust
 	if err != nil {
 		return diag.Diagnostics{
 			diag.Diagnostic{
-				Severity: diag.Warning,
+				Severity: diag.Error,
 				Summary:  "Suspend warehouse failed",
 				Detail:   err.Error(),
 			},
@@ -3004,7 +3435,7 @@ func suspendWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, clust
 			msg := fmt.Sprintf("suspend warehouse[%s] of the cluster[%s] failed, errMsg:%s", warehouseName, clusterId, err.Error())
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  "Suspend warehouse",
 					Detail:   msg,
 				},
@@ -3014,7 +3445,7 @@ func suspendWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, clust
 		if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
 			return diag.Diagnostics{
 				diag.Diagnostic{
-					Severity: diag.Warning,
+					Severity: diag.Error,
 					Summary:  "Suspend warehouse",
 					Detail:   stateResp.AbnormalReason,
 				},
@@ -3065,7 +3496,7 @@ func resumeWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		}
 
 		if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-			return diag.FromErr(errors.New(stateResp.AbnormalReason))
+			return diag.FromErr(abnormalErr(clusterId, "resuming warehouse", stateResp.AbnormalReason))
 		}
 	}
 	return diags
@@ -3180,7 +3611,7 @@ func handleFEScaleUp(ctx context.Context, d *schema.ResourceData, clusterAPI clu
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		return diag.FromErr(errors.New(stateResp.AbnormalReason))
+		return diag.FromErr(abnormalErr(clusterId, "scaling up coordinator nodes", stateResp.AbnormalReason))
 	}
 
 	return nil
@@ -3215,7 +3646,7 @@ func handleFEScaleUpAndUpgradeAMI(ctx context.Context, d *schema.ResourceData, c
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		return diag.FromErr(errors.New(stateResp.AbnormalReason))
+		return diag.FromErr(abnormalErr(clusterId, "scaling up coordinator nodes and upgrading the AMI", stateResp.AbnormalReason))
 	}
 
 	return nil
@@ -3250,7 +3681,7 @@ func handleFEScaleIn(ctx context.Context, d *schema.ResourceData, clusterAPI clu
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		return diag.FromErr(errors.New(stateResp.AbnormalReason))
+		return diag.FromErr(abnormalErr(clusterId, "scaling in coordinator nodes", stateResp.AbnormalReason))
 	}
 
 	return nil
@@ -3285,7 +3716,7 @@ func handleFEScaleOut(ctx context.Context, d *schema.ResourceData, clusterAPI cl
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		return diag.FromErr(errors.New(stateResp.AbnormalReason))
+		return diag.FromErr(abnormalErr(clusterId, "scaling out coordinator nodes", stateResp.AbnormalReason))
 	}
 
 	return nil
@@ -3465,10 +3896,15 @@ func handleScaleInWarehouses(ctx context.Context, d *schema.ResourceData, cluste
 	return handleScaleWarehouses(ctx, d, clusterAPI, clusterId, false)
 }
 
+// handleScaleWarehouses resizes warehouses whose compute_node_count changed in
+// the isScaleOut direction. A change left to an active autoscaler is recorded in
+// state without resizing, and reported as a warning in the returned diagnostics.
 func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterAPI cluster.IClusterAPI, clusterId string, isScaleOut bool) diag.Diagnostics {
 	if !d.HasChange("warehouse") && !d.HasChange("default_warehouse") {
 		return nil
 	}
+
+	var diags diag.Diagnostics
 
 	whExternalInfoMap := d.Get("warehouse_external_info").(map[string]interface{})
 
@@ -3504,6 +3940,10 @@ func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterA
 			oldCnt := oldWh["compute_node_count"].(int)
 			newCnt := newWh["compute_node_count"].(int)
 			if (isScaleOut && newCnt > oldCnt) || (!isScaleOut && newCnt < oldCnt) {
+				if autoScalingOwnsNodeCount(oldWh, newWh) {
+					diags = append(diags, autoScalingSkippedScaleWarning(whName, newCnt))
+					continue
+				}
 				if err := scaleWarehouseNum(ctx, clusterAPI, clusterId, whExternalInfo.Id, int32(newCnt)); err != nil {
 					return diag.FromErr(err)
 				}
@@ -3522,7 +3962,7 @@ func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterA
 		// through to ScaleWarehouseNum so caller-requested count changes
 		// are not silently dropped.
 		if placementOf(defaultOldWh).changeSetsNodeCount(placementOf(defaultNewWh)) {
-			return nil
+			return diags
 		}
 
 		defaultWhExternalInfoStr := whExternalInfoMap[DEFAULT_WAREHOUSE_NAME].(string)
@@ -3532,13 +3972,16 @@ func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterA
 		defaultOldCnt := defaultOldWh["compute_node_count"].(int)
 		defaultNewCnt := defaultNewWh["compute_node_count"].(int)
 		if (isScaleOut && defaultNewCnt > defaultOldCnt) || (!isScaleOut && defaultNewCnt < defaultOldCnt) {
+			if autoScalingOwnsNodeCount(defaultOldWh, defaultNewWh) {
+				return append(diags, autoScalingSkippedScaleWarning(DEFAULT_WAREHOUSE_NAME, defaultNewCnt))
+			}
 			if err := scaleWarehouseNum(ctx, clusterAPI, clusterId, defaultWhExternalInfo.Id, int32(defaultNewCnt)); err != nil {
 				return diag.FromErr(err)
 			}
 		}
 	}
 
-	return nil
+	return diags
 }
 
 func scaleWarehouseNum(ctx context.Context, clusterAPI cluster.IClusterAPI, clusterId, warehouseId string, vmNum int32) error {
@@ -3565,7 +4008,7 @@ func scaleWarehouseNum(ctx context.Context, clusterAPI cluster.IClusterAPI, clus
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		return errors.New(stateResp.AbnormalReason)
+		return abnormalErr(clusterId, "scaling warehouse compute nodes", stateResp.AbnormalReason)
 	}
 	return nil
 }
@@ -3811,7 +4254,7 @@ func handleWarehouseScaleUpAndUpgradeAMI(ctx context.Context, d *schema.Resource
 	}
 
 	if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-		return errors.New(stateResp.AbnormalReason)
+		return abnormalErr(clusterId, "scaling up warehouse nodes and upgrading the AMI", stateResp.AbnormalReason)
 	}
 
 	return nil
@@ -3856,15 +4299,14 @@ func equalAsSet(a, b []string) bool {
 
 // suppressSpecifiedAZsDiff suppresses plan diffs caused purely by reordering
 // specified_azs. Terraform invokes this for both the count key (".#") and each
-// element index; in either case we resolve the parent list and compare as sets.
+// element index. A reorder never changes the count, so the count key is decided
+// on its own old/new values; for element keys we resolve the parent list and
+// compare as sets.
 //
-// Removing specified_azs from the config is a real change, but GetChange falls
-// back to the state for a list the config leaves out and would report it as
-// equal, so a differing count or a vanished element is never suppressed.
-func suppressSpecifiedAZsDiff(k, oldValue, newValue string, d *schema.ResourceData) bool {
-	if len(newValue) == 0 || (strings.HasSuffix(k, ".#") && oldValue != newValue) {
-		return false
-	}
+// The count check matters when specified_azs is removed from the config: the new
+// side of GetChange then falls back to the state value, so the set comparison
+// alone would keep the old AZs in the plan.
+func suppressSpecifiedAZsDiff(k, old, new string, d *schema.ResourceData) bool {
 	lastDot := strings.LastIndex(k, ".")
 	if lastDot < 0 {
 		return false
@@ -3872,6 +4314,9 @@ func suppressSpecifiedAZsDiff(k, oldValue, newValue string, d *schema.ResourceDa
 	parent := k[:lastDot]
 	if !strings.HasSuffix(parent, ".specified_azs") {
 		return false
+	}
+	if strings.HasSuffix(k, ".#") {
+		return old == new
 	}
 	oldList, newList := d.GetChange(parent)
 	return equalAsSet(toStringSlice(oldList), toStringSlice(newList))
@@ -3884,7 +4329,7 @@ func configArrowFlight(ctx context.Context, clusterAPI cluster.IClusterAPI, req 
 	if err != nil {
 		return diag.Diagnostics{
 			diag.Diagnostic{
-				Severity: diag.Warning,
+				Severity: diag.Error,
 				Summary:  summary,
 				Detail:   err.Error(),
 			},
@@ -3912,7 +4357,7 @@ func configArrowFlight(ctx context.Context, clusterAPI cluster.IClusterAPI, req 
 	if err != nil {
 		return diag.Diagnostics{
 			diag.Diagnostic{
-				Severity: diag.Warning,
+				Severity: diag.Error,
 				Summary:  summary,
 				Detail:   err.Error(),
 			},
@@ -3922,7 +4367,7 @@ func configArrowFlight(ctx context.Context, clusterAPI cluster.IClusterAPI, req 
 	if infraActionResp.InfraActionState == string(cluster.ClusterInfraActionStateFailed) {
 		return diag.Diagnostics{
 			diag.Diagnostic{
-				Severity: diag.Warning,
+				Severity: diag.Error,
 				Summary:  summary,
 				Detail:   infraActionResp.ErrMsg,
 			},
@@ -3930,6 +4375,139 @@ func configArrowFlight(ctx context.Context, clusterAPI cluster.IClusterAPI, req 
 	}
 
 	return nil
+}
+
+// reconcileAuditLoaderPlugin ensures the actual plugin state matches the desired state
+// Returns the actual installed state (true if installed, false if not)
+func reconcileAuditLoaderPlugin(ctx context.Context, clusterAPI cluster.IClusterAPI, clusterId string, desiredEnabled bool, clusterState string) (bool, error) {
+	// Only operate when cluster is in Running state
+	if clusterState != string(cluster.ClusterStateRunning) {
+		log.Printf("[DEBUG] Cluster %s not in Running state (%s), skipping audit loader plugin reconciliation", clusterId, clusterState)
+		return false, nil
+	}
+
+	// Check current installation status
+	checkResp, err := clusterAPI.CheckAuditLoaderPlugin(ctx, &cluster.CheckAuditLoaderPluginReq{
+		ClusterID: clusterId,
+	})
+	if err != nil {
+		return false, fmt.Errorf("failed to check audit loader plugin status for cluster %s: %w", clusterId, err)
+	}
+
+	actualInstalled := checkResp.Installed
+	log.Printf("[DEBUG] Audit loader plugin for cluster %s: desired=%t, actual=%t", clusterId, desiredEnabled, actualInstalled)
+
+	// If already in desired state, nothing to do
+	if actualInstalled == desiredEnabled {
+		log.Printf("[DEBUG] Audit loader plugin already in desired state for cluster %s", clusterId)
+		return actualInstalled, nil
+	}
+
+	// Reconcile: install or uninstall as needed
+	if desiredEnabled && !actualInstalled {
+		// Need to install
+		log.Printf("[INFO] Installing audit loader plugin for cluster %s", clusterId)
+		installResp, err := clusterAPI.InstallAuditLoaderPlugin(ctx, &cluster.InstallAuditLoaderPluginReq{
+			ClusterID: clusterId,
+		})
+		if err != nil {
+			return actualInstalled, fmt.Errorf("failed to install audit loader plugin: %w", err)
+		}
+
+		log.Printf("[INFO] Audit loader plugin install initiated for cluster %s, action_id: %s", clusterId, installResp.InfraActionID)
+
+		// Wait for installation to complete
+		if len(installResp.InfraActionID) > 0 {
+			infraActionResp, err := WaitClusterInfraActionStateChangeComplete(ctx, &waitStateReq{
+				clusterAPI: clusterAPI,
+				clusterID:  clusterId,
+				actionID:   installResp.InfraActionID,
+				timeout:    30 * time.Minute,
+				pendingStates: []string{
+					string(cluster.ClusterInfraActionStatePending),
+					string(cluster.ClusterInfraActionStateOngoing),
+				},
+				targetStates: []string{
+					string(cluster.ClusterInfraActionStateSucceeded),
+					string(cluster.ClusterInfraActionStateCompleted),
+					string(cluster.ClusterInfraActionStateFailed),
+				},
+			})
+			if err != nil {
+				return actualInstalled, fmt.Errorf("failed to wait for audit loader plugin install: %w", err)
+			}
+			if infraActionResp.InfraActionState == string(cluster.ClusterInfraActionStateFailed) {
+				return actualInstalled, fmt.Errorf("audit loader plugin install failed: %s", infraActionResp.ErrMsg)
+			}
+		}
+
+		log.Printf("[INFO] Audit loader plugin successfully installed for cluster %s", clusterId)
+		return true, nil
+
+	} else if !desiredEnabled && actualInstalled {
+		// Need to uninstall
+		log.Printf("[INFO] Uninstalling audit loader plugin for cluster %s", clusterId)
+		uninstallResp, err := clusterAPI.UninstallAuditLoaderPlugin(ctx, &cluster.UninstallAuditLoaderPluginReq{
+			ClusterID: clusterId,
+		})
+		if err != nil {
+			return actualInstalled, fmt.Errorf("failed to uninstall audit loader plugin: %w", err)
+		}
+
+		log.Printf("[INFO] Audit loader plugin uninstall initiated for cluster %s, action_id: %s", clusterId, uninstallResp.InfraActionID)
+
+		// Wait for uninstallation to complete
+		if len(uninstallResp.InfraActionID) > 0 {
+			infraActionResp, err := WaitClusterInfraActionStateChangeComplete(ctx, &waitStateReq{
+				clusterAPI: clusterAPI,
+				clusterID:  clusterId,
+				actionID:   uninstallResp.InfraActionID,
+				timeout:    30 * time.Minute,
+				pendingStates: []string{
+					string(cluster.ClusterInfraActionStatePending),
+					string(cluster.ClusterInfraActionStateOngoing),
+				},
+				targetStates: []string{
+					string(cluster.ClusterInfraActionStateSucceeded),
+					string(cluster.ClusterInfraActionStateCompleted),
+					string(cluster.ClusterInfraActionStateFailed),
+				},
+			})
+			if err != nil {
+				return actualInstalled, fmt.Errorf("failed to wait for audit loader plugin uninstall: %w", err)
+			}
+			if infraActionResp.InfraActionState == string(cluster.ClusterInfraActionStateFailed) {
+				return actualInstalled, fmt.Errorf("audit loader plugin uninstall failed: %s", infraActionResp.ErrMsg)
+			}
+		}
+
+		log.Printf("[INFO] Audit loader plugin successfully uninstalled for cluster %s", clusterId)
+		return false, nil
+	}
+
+	return actualInstalled, nil
+}
+
+// volumeAutoscalingSupported reports whether the control plane accepts
+// SetVolumeAutoScalingConfig for clusters on csp. Azure rejects it ("it is not
+// allowed to set storage autoscaling on azure for now",
+// cluster_svc_volume_autoscaling.go); reads still work there and return no
+// configs. Drop the azure case once the control plane supports it.
+func volumeAutoscalingSupported(csp string) bool {
+	return csp != cluster.CSP_AZURE
+}
+
+// volumeAutoscalingUnsupportedWarning is returned when the configuration asks
+// for coordinator node volume autoscaling on a cloud that does not support it,
+// so the request is not dropped silently.
+func volumeAutoscalingUnsupportedWarning(csp string) diag.Diagnostic {
+	return diag.Diagnostic{
+		Severity: diag.Warning,
+		Summary:  fmt.Sprintf("coordinator_node_volume_autoscaling is not supported on %s", csp),
+		Detail: fmt.Sprintf("Coordinator node volume autoscaling cannot be enabled on %s yet, so "+
+			"coordinator_node_volume_autoscaling.enable = true was not applied. Set it to false "+
+			"or remove the block to silence this warning.", csp),
+	}
 }
 
 func getVolumeAutoscalingFromYaml(yamlConfig map[string]interface{}) (*cluster.VolumeAutoScalingConfig, error) {
@@ -3957,4 +4535,112 @@ func getVolumeAutoscalingFromYaml(yamlConfig map[string]interface{}) (*cluster.V
 	}
 
 	return autoscalingConfig, nil
+}
+
+// abnormalErr builds the error for "the operation finished with the cluster in Abnormal".
+//
+// It exists because AbnormalReason is not always populated -- an action that fails while the
+// backend is still initializing it comes back empty, and the bare errors.New("") this code used
+// to return renders as terraform's "Empty Summary: This is always a bug in the provider and
+// should be reported to the provider developers". That message is about the wrong bug entirely:
+// it says nothing about the cluster, and it sends whoever reads it hunting in the provider.
+//
+// Measured on stage 2026-08-05: a coordinator 3 -> 5 scale-out on a freshly converted multi-AZ
+// cluster produced exactly that, hiding a backend workspace error; the warehouse scale-out that
+// ran next in the same suite produced it again from a different call site. Hence one helper and
+// every elastic_v2 wait site routed through it, rather than fixing them one bite at a time.
+//
+// resource_classic_cluster.go and resource_elastic_cluster.go carry the same bare pattern; they
+// are left alone because this feature does not touch those resources.
+func abnormalErr(clusterID, operation, abnormalReason string) error {
+	if len(abnormalReason) == 0 {
+		abnormalReason = "the backend reported no reason; check the cluster's action history"
+	}
+	return fmt.Errorf("cluster (%s) became abnormal while %s: %s", clusterID, operation, abnormalReason)
+}
+
+// setWarehouseAZPlacement fills a warehouse's distribution_policy, specify_az and
+// specified_azs into whMap from the backend's view of it.
+//
+// specify_az is only meaningful for a specify_az warehouse. The backend's
+// ChangeWarehouseDistribution keeps SpecifyAZ = specified_azs[0] on a multi_az
+// warehouse (sr-cloud-platform central/service/cluster/data_service/warehouse_svc.go), and a config cannot
+// declare it there (customizeEl2Diff rejects specify_az with multi_az). Backfilling it
+// would leave `specify_az "<az>" -> null` in every plan after a switch to multi_az,
+// and the apply never clears it because updateWarehouse ignores specify_az unless the
+// policy is specify_az. So a multi_az warehouse reads back with an empty specify_az.
+func setWarehouseAZPlacement(whMap map[string]interface{}, networkMultiAz bool, wh *cluster.Warehouse) {
+	whMap["specified_azs"] = []string{}
+	whMap["specify_az"] = wh.SpecifyAZ
+	if !networkMultiAz {
+		whMap["distribution_policy"] = ""
+		return
+	}
+	whMap["distribution_policy"] = wh.DistributionPolicyStr
+	if wh.DistributionPolicyStr == MULTI_AZ {
+		whMap["specified_azs"] = wh.SpecifiedAZs
+		whMap["specify_az"] = ""
+	}
+}
+
+// suppressPinnedPolicyDiff makes an undeclared warehouse distribution_policy mean "whatever
+// placement the backend pinned", not "clear it".
+//
+// A single-AZ -> multi-AZ conversion pins every previously-Unset warehouse to
+// SpecifyAZ/<primary az> (the backend's SetWarehousesBEDistributionSpecifyAZTx) without moving
+// a single node, and Read backfills that into state. A config that never declared a policy
+// reads back as "", so without this the first plan after a conversion is
+// `distribution_policy "specify_az" -> null` on every warehouse, and updateWarehouse turns that
+// into a ChangeWarehouseDistribution call with an empty policy, which the backend rejects with
+// "param distribution_policy is invalid" -- every apply after a successful conversion fails
+// until the user hand-copies the pinned values into their config. Measured on stage 2026-08-05:
+// it took out 6 of the elastic_v2_az_conversion e2e cases, starting with a plain re-apply of
+// the vars that had just succeeded.
+//
+// CROSSING_AZ is absorbed for the same reason: creating a cluster on a multi-AZ network with no
+// declared policy makes the backend default the warehouse to CrossingAZ, which Read backfills
+// into state. The next plan is then `distribution_policy "crossing_az" -> null` and the apply
+// fails with the same empty-policy ChangeWarehouseDistribution call. Observed on sandbox
+// 2026-10-16 on default_warehouse right after a multi-AZ create.
+//
+// MULTI_AZ is not absorbed: it never reaches state without a config asking for it, so an
+// emptied policy there is a real user-requested change and must still reach the backend.
+//
+// A block that sets deployment_mode has declared its placement, and its distribution_policy is
+// really being removed.
+func suppressPinnedPolicyDiff(k, old, new string, d *schema.ResourceData) bool {
+	if declaresDeploymentMode(strings.TrimSuffix(k, "distribution_policy"), d) {
+		return false
+	}
+	return new == "" && (old == SPECIFY_AZ || old == CROSSING_AZ)
+}
+
+// suppressPinnedSpecifyAzDiff does the same for specify_az, but only while its sibling
+// distribution_policy is itself being suppressed. Two reasons it has to be conditional:
+// ChangeWarehouseDistribution takes the pair, and updateWarehouse's
+// placement comparison includes specify_az whenever the policy is SPECIFY_AZ -- so
+// absorbing the policy alone would still diff on the AZ and re-issue the rejected call. And
+// suppressing specify_az unconditionally would break a legitimate switch to MULTI_AZ (config
+// clears specify_az; a suppressed diff would leave the old AZ in place and trip
+// customizeEl2Diff's "specify_az must be empty when distribution_policy is multi_az").
+//
+// Resolving the sibling from the flattened key mirrors suppressSpecifiedAZsDiff. What it reads
+// is the sibling's EFFECTIVE value, after suppressPinnedPolicyDiff has already run on it:
+// terraform walks a block's attributes in sorted key order, so distribution_policy is resolved
+// before specify_az, and by this point a suppressed policy reads back as the pinned SPECIFY_AZ
+// rather than as the config's "" (verified against a converted stage cluster 2026-08-05 --
+// GetChange reports new == "specify_az" here, not ""). So the condition is simply "the policy
+// this warehouse ends up with is the pin": a config declaring some other policy reads back as
+// that policy and its specify_az is left to diff normally.
+func suppressPinnedSpecifyAzDiff(k, old, new string, d *schema.ResourceData) bool {
+	if new != "" || old == "" {
+		return false
+	}
+	policyKey := strings.TrimSuffix(k, "specify_az")
+	if policyKey == k || declaresDeploymentMode(policyKey, d) {
+		return false
+	}
+	policyKey += "distribution_policy"
+	policy, _ := d.Get(policyKey).(string)
+	return policy == SPECIFY_AZ
 }

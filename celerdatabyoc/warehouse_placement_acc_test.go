@@ -22,10 +22,9 @@ import (
 
 // These tests run the real terraform binary against an in-memory API, so they
 // need no cloud account. The provider sleeps after every cluster read, so they
-// take over a minute and only run on request (TestMain always sets TF_ACC, so
-// that cannot be the switch):
+// take over a minute and only run on request:
 //
-//	FAKE_API_TESTS=1 go test ./celerdatabyoc -run TestAccWarehousePlacement -parallel 10
+//	TF_ACC=1 FAKE_API_TESTS=1 go test ./celerdatabyoc -run TestAccWarehousePlacement -parallel 14
 
 // fakeAPI holds one cluster and applies placement changes the way the backend
 // does, including rejecting a change that changes nothing.
@@ -39,6 +38,9 @@ type fakeAPI struct {
 
 func (f *fakeAPI) place(wh *cluster.Warehouse, policy, az string, azs []string) error {
 	wh.CngroupCount = 1
+	if policy == "" {
+		policy = CROSSING_AZ // the backend's default on a multi-AZ network
+	}
 	switch policy {
 	case SPECIFY_AZ:
 		if az == "" {
@@ -229,7 +231,7 @@ const (
 func runPlacementSteps(t *testing.T, steps ...placementStep) {
 	t.Helper()
 	if os.Getenv("FAKE_API_TESTS") == "" {
-		t.Skip("set FAKE_API_TESTS=1 to run")
+		t.Skip("set TF_ACC=1 and FAKE_API_TESTS=1 to run")
 	}
 	api := &fakeAPI{}
 	srv := httptest.NewServer(api)
@@ -395,9 +397,31 @@ func TestAccWarehousePlacementNodeToGroup(t *testing.T) {
 	)
 }
 
+// A block that declares no placement keeps the one the backend gave it, and can
+// take up deployment_mode later without moving a node.
+func TestAccWarehousePlacementUndeclared(t *testing.T) {
+	runPlacementSteps(t,
+		placementStep{placement: ``, count: 3, calls: []string{
+			"deploy  az= azs=[] n=3", "create  az= azs=[] n=3"}},
+		placementStep{placement: nodeMode, count: 3},
+		placementStep{placement: ``, count: 4, calls: []string{"scale wh-0 n=4", "scale wh-1 n=4"}},
+	)
+}
+
+// The AZs of a Node warehouse do not show in the deprecated form, so naming
+// them is a change the API answers with "no change".
+func TestAccWarehousePlacementLegacyCrossingSubset(t *testing.T) {
+	runPlacementSteps(t,
+		placementStep{placement: nodeTwo, count: 3, calls: []string{
+			"deploy crossing_az az= azs=[us-west-2a us-west-2b] n=3", "create crossing_az az= azs=[us-west-2a us-west-2b] n=3"}},
+		placementStep{placement: ``, count: 3},
+		placementStep{placement: nodeTwo, count: 3, calls: []string{
+			"change wh-0 crossing_az az= azs=[us-west-2a us-west-2b] n=3", "change wh-1 crossing_az az= azs=[us-west-2a us-west-2b] n=3"}},
+	)
+}
+
 func TestAccWarehousePlacementRejected(t *testing.T) {
 	runPlacementSteps(t,
-		placementStep{placement: ``, count: 1, err: `deployment_mode\s+parameter`},
 		placementStep{placement: `deployment_mode = "group"`, count: 1, err: `expected`},
 		placementStep{placement: `deployment_mode = "Group"`, count: 1, err: `must\s+contain\s+1\s+to\s+3\s+AZs`},
 		placementStep{placement: nodeMode + "\n" + `specified_azs = ["us-west-2a"]`, count: 2, err: `must\s+contain\s+2\s+or\s+3\s+AZs`},

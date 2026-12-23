@@ -71,6 +71,7 @@ func TestPlacementChanges(t *testing.T) {
 		{"node AZs reordered", whBlock("Node", "", "", "a", "b"), whBlock("Node", "", "", "b", "a"), true, false},
 		{"group to node on the same AZs", whBlock("Group", "", "", "a", "b"), whBlock("Node", "", "", "a", "b"), false, true},
 		{"legacy to other mode", whBlock("", SPECIFY_AZ, "a"), whBlock("Node", "", ""), false, true},
+		{"undeclared leaves the count to scaling", whBlock("Node", "", ""), whBlock("", "", ""), false, false},
 		{"single-AZ network", whBlock("", "", ""), whBlock("", "", ""), true, false},
 	}
 	for _, tt := range tests {
@@ -149,8 +150,9 @@ func TestSetPlacementAttrs(t *testing.T) {
 		{"all AZs named, reported as none", nodeNamed, crossing, true, [3]string{"Node", "", ""}, []string{"c", "b", "a"}},
 		{"import a subset", nil, subset, true, [3]string{"Node", "", ""}, []string{"a", "b"}},
 		{"legacy, 1 AZ", legacy, single, true, [3]string{"", SPECIFY_AZ, "a"}, []string{}},
-		{"legacy, 2 AZs", legacy, multi, true, [3]string{"", MULTI_AZ, "a"}, []string{"a", "b"}},
+		{"legacy, 2 AZs", legacy, multi, true, [3]string{"", MULTI_AZ, ""}, []string{"a", "b"}},
 		{"legacy, crossing", legacy, crossing, true, [3]string{"", CROSSING_AZ, ""}, []string{}},
+		{"undeclared", whBlock("", "", ""), crossing, true, [3]string{"", CROSSING_AZ, ""}, []string{}},
 		{"import", nil, multi, true, [3]string{"Group", "", ""}, []string{"a", "b"}},
 		{"single-AZ network", nil, &cluster.Warehouse{DistributionPolicyStr: CROSSING_AZ}, false, [3]string{"", "", ""}, []string{}},
 	}
@@ -161,6 +163,27 @@ func TestSetPlacementAttrs(t *testing.T) {
 			attrs := [3]string{got["deployment_mode"].(string), got["distribution_policy"].(string), got["specify_az"].(string)}
 			if attrs != tt.want || !reflect.DeepEqual(got["specified_azs"], tt.wantAZs) {
 				t.Fatalf("got %v", got)
+			}
+		})
+	}
+}
+
+func TestPlacementNeedsChangeTo(t *testing.T) {
+	undeclared := whBlock("", "", "")
+	tests := []struct {
+		name     string
+		from, to map[string]interface{}
+		want     bool
+	}{
+		{"moved", whBlock("Node", "", ""), whBlock("Node", "", "", "a", "b"), true},
+		{"same", whBlock("", CROSSING_AZ, ""), whBlock("Node", "", ""), false},
+		{"no longer declared", whBlock("Node", "", "", "a", "b"), undeclared, false},
+		{"multi_az no longer declared", whBlock("", MULTI_AZ, "", "a", "b"), undeclared, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := placementOf(tt.from).needsChangeTo(placementOf(tt.to)); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
 	}
