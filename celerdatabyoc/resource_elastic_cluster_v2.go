@@ -177,11 +177,18 @@ func resourceElasticClusterV2() *schema.Resource {
 							Optional:     true,
 							Default:      3,
 							ValidateFunc: validation.IntAtLeast(1),
-							Description:  "Total compute node count. When distribution_policy is \"multi_az\", must be a positive multiple of len(specified_azs).",
+							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs).",
+						},
+						"deployment_mode": {
+							Type:         schema.TypeString,
+							Optional:     true,
+							ValidateFunc: validation.StringInSlice([]string{DEPLOYMENT_MODE_GROUP, DEPLOYMENT_MODE_NODE}, false),
+							Description:  "How compute nodes are placed across AZs. \"Group\" runs one CN group in each of specified_azs (1 to 3 AZs); \"Node\" spreads the nodes of one CN group over specified_azs (2 or 3 AZs), or over all AZs of the cluster when it is left out.",
 						},
 						"distribution_policy": {
-							Type:     schema.TypeString,
-							Optional: true,
+							Type:       schema.TypeString,
+							Optional:   true,
+							Deprecated: "Use deployment_mode instead.",
 							ValidateFunc: validation.StringInSlice([]string{
 								SPECIFY_AZ,
 								CROSSING_AZ,
@@ -189,8 +196,9 @@ func resourceElasticClusterV2() *schema.Resource {
 							}, false),
 						},
 						"specify_az": {
-							Type:     schema.TypeString,
-							Optional: true,
+							Type:       schema.TypeString,
+							Optional:   true,
+							Deprecated: "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
 						},
 						"specified_azs": {
 							Type:             schema.TypeList,
@@ -311,11 +319,18 @@ func resourceElasticClusterV2() *schema.Resource {
 							Optional:     true,
 							Default:      3,
 							ValidateFunc: validation.IntAtLeast(1),
-							Description:  "Total compute node count. When distribution_policy is \"multi_az\", must be a positive multiple of len(specified_azs).",
+							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs).",
+						},
+						"deployment_mode": {
+							Type:         schema.TypeString,
+							Optional:     true,
+							ValidateFunc: validation.StringInSlice([]string{DEPLOYMENT_MODE_GROUP, DEPLOYMENT_MODE_NODE}, false),
+							Description:  "How compute nodes are placed across AZs. \"Group\" runs one CN group in each of specified_azs (1 to 3 AZs); \"Node\" spreads the nodes of one CN group over specified_azs (2 or 3 AZs), or over all AZs of the cluster when it is left out.",
 						},
 						"distribution_policy": {
-							Type:     schema.TypeString,
-							Optional: true,
+							Type:       schema.TypeString,
+							Optional:   true,
+							Deprecated: "Use deployment_mode instead.",
 							ValidateFunc: validation.StringInSlice([]string{
 								SPECIFY_AZ,
 								CROSSING_AZ,
@@ -323,8 +338,9 @@ func resourceElasticClusterV2() *schema.Resource {
 							}, false),
 						},
 						"specify_az": {
-							Type:     schema.TypeString,
-							Optional: true,
+							Type:       schema.TypeString,
+							Optional:   true,
+							Deprecated: "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
 						},
 						"specified_azs": {
 							Type:             schema.TypeList,
@@ -750,8 +766,8 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 			}
 			for _, v := range warehouses {
 				vMap := v.(map[string]interface{})
-				if len(vMap["distribution_policy"].(string)) == 0 {
-					return errors.New("in multi-AZ deployment mode, the distribution_policy parameter of warehouse can not be empty")
+				if !usesDeploymentMode(vMap) && len(vMap["distribution_policy"].(string)) == 0 {
+					return errors.New("in multi-AZ deployment mode, the deployment_mode parameter of warehouse can not be empty")
 				}
 			}
 		} else {
@@ -759,6 +775,9 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 				vMap := v.(map[string]interface{})
 				if len(vMap["distribution_policy"].(string)) > 0 {
 					return errors.New("in single-AZ deployment mode, the distribution_policy parameter of warehouse must be empty")
+				}
+				if usesDeploymentMode(vMap) {
+					return errors.New("in single-AZ deployment mode, the deployment_mode parameter of warehouse must be empty")
 				}
 			}
 		}
@@ -780,8 +799,7 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 	rawConfig := d.GetRawConfig()
 	for i, v := range warehouses {
 		vMap := v.(map[string]interface{})
-		policy := vMap["distribution_policy"].(string)
-		azs := toStringSlice(vMap["specified_azs"])
+		deploymentMode := usesDeploymentMode(vMap)
 		cnc := vMap["compute_node_count"].(int)
 		rawWh := rawConfig.GetAttr("default_warehouse").Index(cty.NumberIntVal(0))
 		if i > 0 {
@@ -800,39 +818,52 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 			whLabel = fmt.Sprintf("warehouse %q", whName)
 			oldWhMap = oldWhByName[whName]
 		}
-		var oldPolicy string
+		if deploymentMode {
+			// AZs that are only known at apply time cannot be checked yet.
+			if !rawWh.GetAttr("specified_azs").IsWhollyKnown() {
+				continue
+			}
+			if err := validateDeploymentMode(whLabel, vMap); err != nil {
+				return err
+			}
+		}
+		placement := placementOf(vMap)
+		policy, azs := placement.policy, placement.specifiedAZs
+
+		var oldPlacement warehousePlacement
 		var oldCount, oldCngroupCount, oldCngroupSize int
-		var oldSpecifiedAZs []string
 		if oldWhMap != nil {
-			oldPolicy, _ = oldWhMap["distribution_policy"].(string)
+			oldPlacement = placementOf(oldWhMap)
 			oldCount, _ = oldWhMap["compute_node_count"].(int)
 			oldCngroupCount, _ = oldWhMap["cngroup_count"].(int)
 			oldCngroupSize, _ = oldWhMap["cngroup_size"].(int)
-			oldSpecifiedAZs = toStringSlice(oldWhMap["specified_azs"])
 		}
-
-		if policy == CROSSING_AZ && oldPolicy == MULTI_AZ {
-			return fmt.Errorf("switching distribution_policy from %q to %q is not supported (%s)", MULTI_AZ, CROSSING_AZ, whLabel)
+		oldPolicy, oldSpecifiedAZs := oldPlacement.policy, oldPlacement.specifiedAZs
+		// Errors use the words of the form the block is written in.
+		condition := "distribution_policy is \"multi_az\""
+		if deploymentMode {
+			condition = "deployment_mode is \"Group\" with 2 or 3 AZs"
 		}
+		from, to := oldPlacement.describe(deploymentMode), placement.describe(deploymentMode)
 
 		if policy == MULTI_AZ {
-			if len(vMap["specify_az"].(string)) > 0 {
+			if len(placement.specifyAZ) > 0 {
 				return errors.New("specify_az must be empty when distribution_policy is \"multi_az\"")
 			}
 			if len(azs) < 2 || len(azs) > 3 {
 				return errors.New("in multi_az distribution policy, specified_azs must contain 2 or 3 AZs")
 			}
 			if !userSetComputeNodeCount {
-				return errors.New("compute_node_count is required when distribution_policy is \"multi_az\"")
+				return fmt.Errorf("compute_node_count is required when %s", condition)
 			}
 			if cnc <= 0 || cnc%len(azs) != 0 {
-				return fmt.Errorf("compute_node_count (%d) must be a positive multiple of len(specified_azs) (%d) when distribution_policy is \"multi_az\"", cnc, len(azs))
+				return fmt.Errorf("compute_node_count (%d) must be a positive multiple of len(specified_azs) (%d) when %s", cnc, len(azs), condition)
 			}
 			// Preserves source group-scaling partitions on the target per-AZ layout.
 			if oldPolicy == SPECIFY_AZ && oldCount > 0 {
 				expected := oldCount * len(azs)
 				if cnc != expected {
-					return fmt.Errorf("switching %s from specify_az to multi_az requires compute_node_count to be %d (current %d multiplied by %d AZs)", whLabel, expected, oldCount, len(azs))
+					return fmt.Errorf("switching %s from %s to %s requires compute_node_count to be %d (current %d multiplied by %d AZs)", whLabel, from, to, expected, oldCount, len(azs))
 				}
 			}
 			// multi_az AZ-count change (2↔3): backend keeps per-AZ count fixed
@@ -844,11 +875,11 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 				}
 				expected := oldCount / len(oldSpecifiedAZs) * len(azs)
 				if cnc != expected {
-					return fmt.Errorf("changing %s multi_az specified_azs from %d to %d AZs requires compute_node_count to be %d (current %d × %d / %d)", whLabel, len(oldSpecifiedAZs), len(azs), expected, oldCount, len(azs), len(oldSpecifiedAZs))
+					return fmt.Errorf("changing %s specified_azs from %d to %d AZs requires compute_node_count to be %d (current %d × %d / %d)", whLabel, len(oldSpecifiedAZs), len(azs), expected, oldCount, len(azs), len(oldSpecifiedAZs))
 				}
 			}
-		} else {
-			if policy != SPECIFY_AZ && len(vMap["specify_az"].(string)) > 0 {
+		} else if !deploymentMode {
+			if policy != SPECIFY_AZ && len(placement.specifyAZ) > 0 {
 				return errors.New("specify_az parameter only takes effect when the distribution_policy value is \"specify_az\"")
 			}
 			if len(azs) > 0 {
@@ -868,7 +899,7 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 		// multi_az → specify_az: backend chunks new VMs with the source
 		// cngroup_size, so compute_node_count must divide cleanly.
 		if oldPolicy == MULTI_AZ && policy == SPECIFY_AZ && oldCngroupSize > 0 && cnc%oldCngroupSize != 0 {
-			return fmt.Errorf("%s switching from multi_az to specify_az requires compute_node_count %d to be a multiple of current cngroup_size %d", whLabel, cnc, oldCngroupSize)
+			return fmt.Errorf("%s switching from %s to %s requires compute_node_count %d to be a multiple of current cngroup_size %d", whLabel, from, to, cnc, oldCngroupSize)
 		}
 	}
 
@@ -1128,7 +1159,7 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 }
 
 func markWarehouseCngroupUnknown(d *schema.ResourceDiff) {
-	cngroupTriggers := []string{"distribution_policy", "specified_azs", "compute_node_count"}
+	cngroupTriggers := []string{"deployment_mode", "distribution_policy", "specified_azs", "compute_node_count"}
 
 	if d.HasChange("default_warehouse") {
 		for _, f := range cngroupTriggers {
@@ -1268,14 +1299,15 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 		defaultWHTags = tags
 	}
 
+	defaultPlacement := placementOf(defaultWhMap)
 	defaultWarehouseItem := &cluster.ClusterItem{
 		Type:               cluster.ClusterModuleTypeWarehouse,
 		Name:               defaultWhMap["name"].(string),
 		Num:                uint32(defaultWhMap["compute_node_count"].(int)),
 		InstanceType:       defaultWhMap["compute_node_size"].(string),
-		DistributionPolicy: defaultWhMap["distribution_policy"].(string),
-		SpecifyAZ:          defaultWhMap["specify_az"].(string),
-		SpecifiedAZs:       toStringSlice(defaultWhMap["specified_azs"]),
+		DistributionPolicy: defaultPlacement.policy,
+		SpecifyAZ:          defaultPlacement.specifyAZ,
+		SpecifiedAZs:       defaultPlacement.specifiedAZs,
 		Tags:               defaultWHTags,
 		DiskInfo: &cluster.DiskInfo{
 			Number:  2,
@@ -1734,16 +1766,13 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 		whMap["cngroup_size"] = cngroupSize
 		whMap["cngroup_count"] = int(v.CngroupCount)
 		whMap["resource_tags"] = whTags
-		whMap["specified_azs"] = []string{}
-		if !netResp.Network.MultiAz {
-			whMap["distribution_policy"] = ""
-		} else {
-			whMap["distribution_policy"] = v.DistributionPolicyStr
-			if v.DistributionPolicyStr == MULTI_AZ {
-				whMap["specified_azs"] = v.SpecifiedAZs
-			}
+		var priorWh map[string]interface{}
+		if !isDefaultWarehouse {
+			priorWh = warehouseByName(d.Get("warehouse"), warehouseName)
+		} else if prior := d.Get("default_warehouse").([]interface{}); len(prior) > 0 {
+			priorWh, _ = prior[0].(map[string]interface{})
 		}
-		whMap["specify_az"] = v.SpecifyAZ
+		setPlacementAttrs(whMap, priorWh, v, netResp.Network.MultiAz)
 
 		whModule := v.Module
 		if !whModule.IsInstanceStore {
@@ -2350,6 +2379,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		whTags = tags
 	}
 
+	placement := placementOf(whParamMap)
 	req := &cluster.CreateWarehouseReq{
 		ClusterId:          clusterId,
 		Name:               warehouseName,
@@ -2359,9 +2389,9 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		VolumeNum:          int32(diskNumber),
 		Iops:               int64(iops),
 		Throughput:         int64(throughput),
-		DistributionPolicy: whParamMap["distribution_policy"].(string),
-		SpecifyAZ:          whParamMap["specify_az"].(string),
-		SpecifiedAZs:       toStringSlice(whParamMap["specified_azs"]),
+		DistributionPolicy: placement.policy,
+		SpecifyAZ:          placement.specifyAZ,
+		SpecifiedAZs:       placement.specifiedAZs,
 		Tags:               whTags,
 	}
 
@@ -2531,20 +2561,14 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 
 	warehouseName := newParamMap["name"].(string)
 
-	oldSpecifiedAZs := toStringSlice(oldParamMap["specified_azs"])
-	newSpecifiedAZs := toStringSlice(newParamMap["specified_azs"])
-	computeNodeDistributionChanged := oldParamMap["distribution_policy"].(string) != newParamMap["distribution_policy"].(string) ||
-		(newParamMap["distribution_policy"].(string) == string(cluster.DistributionPolicySpecifyAZ) && oldParamMap["specify_az"].(string) != newParamMap["specify_az"].(string)) ||
-		(newParamMap["distribution_policy"].(string) == string(cluster.DistributionPolicyMultiAZ) && !equalAsSet(oldSpecifiedAZs, newSpecifiedAZs))
-	if computeNodeDistributionChanged && multiAz {
-		distributionPolicy := newParamMap["distribution_policy"].(string)
-		specifyAz := newParamMap["specify_az"].(string)
+	placement := placementOf(newParamMap)
+	if multiAz && !placement.equal(placementOf(oldParamMap)) {
 		computeNodeCount := uint32(newParamMap["compute_node_count"].(int))
 		resp, err := clusterAPI.ChangeWarehouseDistribution(ctx, &cluster.ChangeWarehouseDistributionReq{
 			WarehouseID:        warehouseId,
-			DistributionPolicy: distributionPolicy,
-			SpecifyAz:          specifyAz,
-			SpecifiedAZs:       newSpecifiedAZs,
+			DistributionPolicy: placement.policy,
+			SpecifyAz:          placement.specifyAZ,
+			SpecifiedAZs:       placement.specifiedAZs,
 			ComputeNodeCount:   computeNodeCount,
 		})
 		if err != nil {
@@ -3471,15 +3495,7 @@ func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterA
 			// as perAZ × len(newAZs). Same-AZ-count membership swap leaves
 			// count unchanged on backend, so ScaleWarehouseNum must still run
 			// to apply any caller-requested count change.
-			oldPolicy := oldWh["distribution_policy"].(string)
-			newPolicy := newWh["distribution_policy"].(string)
-			if oldPolicy != newPolicy {
-				continue
-			}
-			oldAZs := toStringSlice(oldWh["specified_azs"])
-			newAZs := toStringSlice(newWh["specified_azs"])
-			if newPolicy == string(cluster.DistributionPolicyMultiAZ) &&
-				len(oldAZs) != len(newAZs) {
+			if placementOf(oldWh).changeSetsNodeCount(placementOf(newWh)) {
 				continue
 			}
 			whExternalInfoStr := whExternalInfoMap[whName].(string)
@@ -3505,15 +3521,7 @@ func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterA
 		// multi_az AZ-count change). Same-AZ-count membership swap falls
 		// through to ScaleWarehouseNum so caller-requested count changes
 		// are not silently dropped.
-		oldPolicy := defaultOldWh["distribution_policy"].(string)
-		newPolicy := defaultNewWh["distribution_policy"].(string)
-		if oldPolicy != newPolicy {
-			return nil
-		}
-		oldAZs := toStringSlice(defaultOldWh["specified_azs"])
-		newAZs := toStringSlice(defaultNewWh["specified_azs"])
-		if newPolicy == string(cluster.DistributionPolicyMultiAZ) &&
-			len(oldAZs) != len(newAZs) {
+		if placementOf(defaultOldWh).changeSetsNodeCount(placementOf(defaultNewWh)) {
 			return nil
 		}
 
@@ -3841,6 +3849,7 @@ func equalAsSet(a, b []string) bool {
 		if _, ok := seen[s]; !ok {
 			return false
 		}
+		delete(seen, s) // a repeated AZ is not the same set
 	}
 	return true
 }
@@ -3848,7 +3857,14 @@ func equalAsSet(a, b []string) bool {
 // suppressSpecifiedAZsDiff suppresses plan diffs caused purely by reordering
 // specified_azs. Terraform invokes this for both the count key (".#") and each
 // element index; in either case we resolve the parent list and compare as sets.
-func suppressSpecifiedAZsDiff(k, _, _ string, d *schema.ResourceData) bool {
+//
+// Removing specified_azs from the config is a real change, but GetChange falls
+// back to the state for a list the config leaves out and would report it as
+// equal, so a differing count or a vanished element is never suppressed.
+func suppressSpecifiedAZsDiff(k, oldValue, newValue string, d *schema.ResourceData) bool {
+	if len(newValue) == 0 || (strings.HasSuffix(k, ".#") && oldValue != newValue) {
+		return false
+	}
 	lastDot := strings.LastIndex(k, ".")
 	if lastDot < 0 {
 		return false
