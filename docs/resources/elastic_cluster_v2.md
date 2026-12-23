@@ -466,7 +466,7 @@ For example, 80,000 IOPS need a disk of at least 160 GB, and 2,000 MiB/s need at
 
 For Azure-based and GCP-based clusters, `vol_size` can be at most `16000` GB.
 
-A value outside these limits is rejected.
+`terraform plan` rejects a `vol_size` above the limit. The limits on `iops` and `throughput` are checked by CelerData when `terraform apply` sends the change, and the error states the limit that was exceeded.
 
 ### Changing only the disk size
 
