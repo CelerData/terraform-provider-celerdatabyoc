@@ -191,7 +191,8 @@ func el2Stored(extraWarehouses ...string) *terraform.InstanceState {
 }
 
 // el2Change builds the ResourceData of an update of the elastic_cluster_v2 in state to cfg,
-// without running CustomizeDiff.
+// without running CustomizeDiff. Arguments cfg leaves out keep what el2Stored holds, except
+// `warehouse`: a stored warehouse that cfg does not list is removed.
 func el2Change(t *testing.T, state *terraform.InstanceState, cfg map[string]interface{}) *schema.ResourceData {
 	t.Helper()
 	res := resourceElasticClusterV2()
@@ -202,8 +203,12 @@ func el2Change(t *testing.T, state *terraform.InstanceState, cfg map[string]inte
 			cfg[k] = v
 		}
 	}
+	// What el2Stored holds, so that a test changes only what it names.
+	if _, ok := cfg["coordinator_node_volume_config"]; !ok {
+		cfg["coordinator_node_volume_config"] = volBlock(map[string]interface{}{"vol_size": 150})
+	}
 	if _, ok := cfg["default_warehouse"]; !ok {
-		cfg["default_warehouse"] = volBlock(whConfig("", "r8g.8xlarge", nil))
+		cfg["default_warehouse"] = volBlock(whConfig("", "r8g.8xlarge", map[string]interface{}{"vol_number": 2, "vol_size": 1000}))
 	}
 	diff, err := res.Diff(context.Background(), state, terraform.NewResourceConfigRaw(cfg), nil)
 	if err != nil {

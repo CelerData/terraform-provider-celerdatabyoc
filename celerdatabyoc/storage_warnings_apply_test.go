@@ -507,7 +507,6 @@ func TestElasticClusterV2Update_CoordinatorStorageWarningIsForTheNewInstanceType
 			"coordinator_node_size":          toType,
 			"coordinator_node_count":         toCount,
 			"coordinator_node_volume_config": volBlock(map[string]interface{}{"vol_size": 150, "iops": 10000}),
-			"default_warehouse":              volBlock(whConfig("", "r8g.8xlarge", map[string]interface{}{"vol_number": 2, "vol_size": 1000})),
 		}))
 		stub := &ebsStub{baselineIops: baseline, nodes: map[string]*ebsStubNode{"": {instanceType: fromType, disks: 1, iops: 3000}}}
 		c, calls := stubOpenAPI(t, stub.handle(storageStub(nil)))
@@ -553,4 +552,119 @@ func TestElasticClusterV2Update_CoordinatorStorageWarningIsForTheNewInstanceType
 			t.Errorf("want resize, disk change, scale-out in that order, got %v", calls)
 		}
 	})
+}
+
+// When one apply changes the instance type and the disks of an EBS-backed warehouse, the
+// control plane is called twice: scale-size answers for the new type with the disks as they
+// still are, modify-volume for the new type with the disks as they end up. Only the second
+// answer describes what the user gets.
+func TestElasticClusterV2Update_WarehouseStorageWarningIsForTheFinalDisks(t *testing.T) {
+	noSettleDelay(t)
+	// Stored: r8g.8xlarge with 2 disks at 20000 IOPS. The apply moves to r8g.2xlarge.
+	baseline := map[string]int{"r8g.8xlarge": 40000, "r8g.2xlarge": 12000}
+	const outdated = "r8g.2xlarge supports up to 12000 EBS IOPS, so each node will get less than 40000 IOPS."
+
+	warehouses := []struct {
+		name, id, target string
+		stored           []string // the extra warehouses in state
+		config           func(wh map[string]interface{}) map[string]interface{}
+	}{
+		{"default warehouse", "wh-default", `warehouse "default_warehouse"`, nil, func(wh map[string]interface{}) map[string]interface{} {
+			return map[string]interface{}{"default_warehouse": volBlock(wh)}
+		}},
+		{"extra warehouse", "wh-wh1", `warehouse "wh1"`, []string{"wh1"}, func(wh map[string]interface{}) map[string]interface{} {
+			wh["name"] = "wh1"
+			return map[string]interface{}{"warehouse": volBlock(wh)}
+		}},
+	}
+	for _, wh := range warehouses {
+		// update moves the warehouse to r8g.2xlarge and lowers its IOPS to newIops.
+		update := func(t *testing.T, newIops int) (diag.Diagnostics, []string) {
+			state := el2Stored(wh.stored...)
+			for k, v := range clusterBaseState(nil).Attributes {
+				state.Attributes[k] = v
+			}
+			d := el2Change(t, state, withConfig(clusterBaseConfig(), wh.config(
+				whConfig("", "r8g.2xlarge", map[string]interface{}{"vol_number": 2, "vol_size": 1000, "iops": newIops}))))
+			stub := &ebsStub{baselineIops: baseline, nodes: map[string]*ebsStubNode{
+				wh.id: {instanceType: "r8g.8xlarge", disks: 2, iops: 20000},
+			}}
+			c, calls := stubOpenAPI(t, stub.handle(storageStub(nil)))
+
+			diags := resourceElasticClusterV2Update(context.Background(), d, c)
+			return diags, calls()
+		}
+		warningsOf := func(diags diag.Diagnostics) diag.Diagnostics {
+			var warnings diag.Diagnostics
+			for _, dg := range diags {
+				if dg.Severity == diag.Warning {
+					warnings = append(warnings, dg)
+				}
+			}
+			return warnings
+		}
+		requireBothCalls := func(t *testing.T, calls []string) {
+			t.Helper()
+			resize := indexOfCall(calls, "POST /api/1.0/warehouses/"+wh.id+"/scale-size")
+			modify := indexOfCall(calls, "POST /api/1.0/clusters/c-1/volume")
+			if resize < 0 || modify < resize {
+				t.Fatalf("want scale-size, then modify-volume, got %v", calls)
+			}
+		}
+
+		t.Run(wh.name+", still over the limit: one warning, about the final disks", func(t *testing.T) {
+			diags, calls := update(t, 10000)
+
+			requireBothCalls(t, calls)
+			warnings := warningsOf(diags)
+			want := "r8g.2xlarge supports up to 12000 EBS IOPS, so each node will get less than 20000 IOPS."
+			if len(warnings) != 1 || warnings[0].Detail != want {
+				t.Fatalf("want one warning %q (not %q), got %+v", want, outdated, warnings)
+			}
+			if !strings.Contains(warnings[0].Summary, "(cluster c-1, "+wh.target+")") {
+				t.Errorf("summary = %q, want it to name %s", warnings[0].Summary, wh.target)
+			}
+		})
+
+		t.Run(wh.name+", now within the limit: no warning", func(t *testing.T) {
+			diags, calls := update(t, 5000)
+
+			requireBothCalls(t, calls)
+			if warnings := warningsOf(diags); len(warnings) != 0 {
+				t.Fatalf("the final disks are within the limit, got %+v", warnings)
+			}
+		})
+	}
+}
+
+// A resize alone still shows what scale-size answered: nothing replaces it.
+func TestElasticClusterV2Update_WarehouseResizeAloneKeepsItsWarning(t *testing.T) {
+	noSettleDelay(t)
+	state := el2Stored()
+	for k, v := range clusterBaseState(nil).Attributes {
+		state.Attributes[k] = v
+	}
+	d := el2Change(t, state, withConfig(clusterBaseConfig(), map[string]interface{}{
+		"default_warehouse": volBlock(whConfig("", "r8g.2xlarge", map[string]interface{}{"vol_number": 2, "vol_size": 1000})),
+	}))
+	stub := &ebsStub{baselineIops: map[string]int{"r8g.8xlarge": 40000, "r8g.2xlarge": 12000}, nodes: map[string]*ebsStubNode{
+		"wh-default": {instanceType: "r8g.8xlarge", disks: 2, iops: 20000},
+	}}
+	c, calls := stubOpenAPI(t, stub.handle(storageStub(nil)))
+
+	diags := resourceElasticClusterV2Update(context.Background(), d, c)
+
+	if got := countCalls(calls(), "POST /api/1.0/clusters/c-1/volume"); got != 0 {
+		t.Fatalf("the disks did not change, got %d modify-volume calls in %v", got, calls())
+	}
+	var warnings diag.Diagnostics
+	for _, dg := range diags {
+		if dg.Severity == diag.Warning {
+			warnings = append(warnings, dg)
+		}
+	}
+	want := "r8g.2xlarge supports up to 12000 EBS IOPS, so each node will get less than 40000 IOPS."
+	if len(warnings) != 1 || warnings[0].Detail != want {
+		t.Fatalf("want one warning %q, got %+v", want, warnings)
+	}
 }

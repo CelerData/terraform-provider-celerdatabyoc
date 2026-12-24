@@ -3173,7 +3173,10 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			log.Printf("[ERROR] modify warehouse[%s] volume config failed, err:%+v", warehouseName, err)
 			return diag.FromErr(err)
 		}
-		warnings = append(warnings, storageWarnings(clusterId, warehouseTarget(warehouseName), modifyVolumeResp.Warnings)...)
+		// Replaces what scale-size answered above, the only thing warnings can hold here. That
+		// answer was for the new instance type with the disks as they still were; this one is
+		// for the disks as they end up, with every unchanged setting included.
+		warnings = storageWarnings(clusterId, warehouseTarget(warehouseName), modifyVolumeResp.Warnings)
 		infraActionId := modifyVolumeResp.ActionID
 		if len(infraActionId) > 0 {
 			infraActionResp, err := WaitClusterInfraActionStateChangeComplete(ctx, &waitStateReq{
