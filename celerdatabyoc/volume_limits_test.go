@@ -206,7 +206,9 @@ func stubOpenAPI(t *testing.T, handle func(w http.ResponseWriter, r *http.Reques
 		handle(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := client.New(&config.Config{Host: srv.URL, ClientID: "id", ClientSecret: "secret", RetryTimeoutSeconds: 1})
+	// The client's default of 15 requests a second would make an apply with a dozen calls take
+	// most of a second.
+	c, err := client.New(&config.Config{Host: srv.URL, ClientID: "id", ClientSecret: "secret", RetryTimeoutSeconds: 1, RateLimitPerSecond: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}

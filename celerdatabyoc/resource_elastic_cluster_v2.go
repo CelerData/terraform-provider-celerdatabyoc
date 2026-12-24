@@ -2449,16 +2449,6 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		}
 	}
 
-	// The storage handlers below (coordinator volume, warehouse changes, new warehouses) may
-	// return warnings from the control plane on success, so only an error ends the update.
-	if d.HasChange("coordinator_node_volume_config") {
-		volumeDiags := handleFEVolumeConfigChange(ctx, d, clusterAPI, clusterId)
-		if volumeDiags.HasError() {
-			return volumeDiags
-		}
-		diags = append(diags, volumeDiags...)
-	}
-
 	if d.HasChange("coordinator_node_volume_autoscaling") && !d.IsNewResource() {
 		_, v := d.GetChange("coordinator_node_volume_autoscaling")
 		vList := v.([]interface{})
@@ -2583,6 +2573,8 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(fmt.Errorf("get network (%s): %s", d.Get("network_id").(string), err.Error()))
 	}
 
+	// The storage handlers below (warehouse changes, coordinator volume, new warehouses) may
+	// return warnings from the control plane on success, so only an error ends the update.
 	whDiags := handleWarehousesChange(ctx, d, clusterAPI, clusterId, netResp.Network.MultiAz, customAmiChanged)
 	if whDiags.HasError() {
 		return whDiags
@@ -2609,6 +2601,19 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		if diags := handleFECustomAmiChange(ctx, d, clusterAPI, clusterId); diags != nil {
 			return diags
 		}
+	}
+
+	// The coordinator disks are modified after the resize above and before the scale-out
+	// below. After the resize, because the control plane computes its storage warnings from
+	// the instance type it has on record when the disks are modified, and the resize itself
+	// returns none: the other way round the warning is about the old type. Before the
+	// scale-out, so that new coordinators start with the new disk settings.
+	if d.HasChange("coordinator_node_volume_config") {
+		volumeDiags := handleFEVolumeConfigChange(ctx, d, clusterAPI, clusterId)
+		if volumeDiags.HasError() {
+			return volumeDiags
+		}
+		diags = append(diags, volumeDiags...)
 	}
 
 	// ---- ADD ----

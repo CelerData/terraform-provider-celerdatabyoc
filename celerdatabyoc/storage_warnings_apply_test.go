@@ -3,8 +3,10 @@ package celerdatabyoc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -156,8 +158,9 @@ func TestElasticClusterV2Update_StorageWarningsDoNotStopTheApply(t *testing.T) {
 	if got := countCalls(calls(), "POST /api/1.0/warehouses"); got != 1 {
 		t.Errorf("want wh2 created, got %d create calls in %v", got, calls())
 	}
+	// In the order the update makes the calls: existing warehouses, coordinator disks, new warehouses.
 	requireApplyWarnings(t, diags, true,
-		"coordinator nodes", `warehouse "wh1"`, `warehouse "default_warehouse"`, `warehouse "wh2"`)
+		`warehouse "wh1"`, `warehouse "default_warehouse"`, "coordinator nodes", `warehouse "wh2"`)
 }
 
 func TestElasticClusterV2Create_SurfacesStorageWarnings(t *testing.T) {
@@ -396,5 +399,158 @@ func TestElasticClusterV2Update_ShowsTheControlPlanesRejection(t *testing.T) {
 		diags := resourceElasticClusterV2Update(context.Background(), d, c)
 
 		requireOnlyError(t, diags, limitViolation)
+	})
+}
+
+// ebsStub is a stateful stand-in for the storage endpoints. Like the control plane, it computes
+// the warnings of a call from the instance type recorded at that moment and the disk settings
+// the nodes end up with (a request field that is 0 keeps the stored value). A coordinator resize
+// returns no warnings, and a warehouse resize warns about the new type with the stored disks.
+type ebsStub struct {
+	mu           sync.Mutex
+	baselineIops map[string]int          // by instance type
+	nodes        map[string]*ebsStubNode // by warehouse id; "" is the coordinators
+}
+
+type ebsStubNode struct {
+	instanceType string
+	disks, iops  int
+}
+
+// warningsFor is the IOPS warning of the control plane for n, if any.
+func (s *ebsStub) warningsFor(n *ebsStubNode) []string {
+	limit, ok := s.baselineIops[n.instanceType]
+	if total := n.disks * n.iops; ok && total > limit {
+		return []string{fmt.Sprintf("%s supports up to %d EBS IOPS, so each node will get less than %d IOPS.", n.instanceType, limit, total)}
+	}
+	return nil
+}
+
+// handle serves the three calls that move an instance type or a disk and hands the rest to next.
+func (s *ebsStub) handle(next func(w http.ResponseWriter, r *http.Request)) func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/1.0")
+		var body struct {
+			WarehouseID string `json:"warehouse_id"`
+			VmCategory  string `json:"vm_category"`
+			VmCate      string `json:"vm_cate"`
+			VmVolNum    int    `json:"vm_vol_num"`
+			Iops        int    `json:"iops"`
+		}
+		data := map[string]interface{}{"action_id": "a-1"}
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch {
+		case r.Method == http.MethodPatch && path == "/clusters/c-1/scale-up":
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			s.nodes[""].instanceType = body.VmCategory
+		case r.Method == http.MethodPost && strings.HasPrefix(path, "/warehouses/") && strings.HasSuffix(path, "/scale-size"):
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			node := s.nodes[strings.TrimSuffix(strings.TrimPrefix(path, "/warehouses/"), "/scale-size")]
+			node.instanceType = body.VmCate
+			data["warnings"] = s.warningsFor(node)
+		case r.Method == http.MethodPost && path == "/clusters/c-1/volume":
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			node, ok := s.nodes[body.WarehouseID]
+			if !ok {
+				http.Error(w, "the test does not expect a disk change for "+body.WarehouseID, http.StatusInternalServerError)
+				return
+			}
+			if body.Iops > 0 {
+				node.iops = body.Iops
+			}
+			if body.VmVolNum > 0 {
+				node.disks = body.VmVolNum
+			}
+			data["warnings"] = s.warningsFor(node)
+		default:
+			next(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"code": 20000, "data": data})
+	}
+}
+
+func indexOfCall(calls []string, want string) int {
+	for i, c := range calls {
+		if c == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// When one apply changes the coordinator instance type and its disk IOPS, the disks must be
+// modified after the resize: the control plane computes the warning from the instance type it
+// has on record at that moment, and the resize itself returns none.
+func TestElasticClusterV2Update_CoordinatorStorageWarningIsForTheNewInstanceType(t *testing.T) {
+	noSettleDelay(t)
+	const (
+		resize = "PATCH /api/1.0/clusters/c-1/scale-up"
+		modify = "POST /api/1.0/clusters/c-1/volume"
+		grow   = "PATCH /api/1.0/clusters/c-1/scale-out"
+	)
+	baseline := map[string]int{"m6i.xlarge": 6000, "m6i.4xlarge": 20000}
+
+	// update applies a change of the coordinator type and count with iops 3000 -> 10000.
+	update := func(t *testing.T, fromType, toType string, toCount int) (diag.Diagnostics, []string) {
+		state := el2Stored()
+		for k, v := range clusterBaseState(map[string]string{
+			"coordinator_node_size":                 fromType,
+			"coordinator_node_count":                "1",
+			"coordinator_node_volume_config.0.iops": "3000",
+		}).Attributes {
+			state.Attributes[k] = v
+		}
+		d := el2Change(t, state, withConfig(clusterBaseConfig(), map[string]interface{}{
+			"coordinator_node_size":          toType,
+			"coordinator_node_count":         toCount,
+			"coordinator_node_volume_config": volBlock(map[string]interface{}{"vol_size": 150, "iops": 10000}),
+			"default_warehouse":              volBlock(whConfig("", "r8g.8xlarge", map[string]interface{}{"vol_number": 2, "vol_size": 1000})),
+		}))
+		stub := &ebsStub{baselineIops: baseline, nodes: map[string]*ebsStubNode{"": {instanceType: fromType, disks: 1, iops: 3000}}}
+		c, calls := stubOpenAPI(t, stub.handle(storageStub(nil)))
+
+		diags := resourceElasticClusterV2Update(context.Background(), d, c)
+		return diags, calls()
+	}
+
+	t.Run("larger type: no warning about the old type", func(t *testing.T) {
+		diags, calls := update(t, "m6i.xlarge", "m6i.4xlarge", 1)
+
+		if indexOfCall(calls, resize) < 0 || indexOfCall(calls, modify) < indexOfCall(calls, resize) {
+			t.Errorf("want the resize, then the disk change, got %v", calls)
+		}
+		requireApplyWarnings(t, diags, true)
+	})
+
+	t.Run("smaller type: the warning is not missed", func(t *testing.T) {
+		diags, _ := update(t, "m6i.4xlarge", "m6i.xlarge", 1)
+
+		var warnings diag.Diagnostics
+		for _, dg := range diags {
+			if dg.Severity == diag.Warning {
+				warnings = append(warnings, dg)
+			}
+		}
+		want := "m6i.xlarge supports up to 6000 EBS IOPS, so each node will get less than 10000 IOPS."
+		if len(warnings) != 1 || warnings[0].Detail != want {
+			t.Fatalf("want one warning %q, got %+v", want, warnings)
+		}
+		if !strings.Contains(warnings[0].Summary, "(cluster c-1, coordinator nodes)") {
+			t.Errorf("summary = %q, want it to name the coordinator nodes", warnings[0].Summary)
+		}
+	})
+
+	// New coordinators are created from the stored disk settings, so the disk change still
+	// has to come before the scale-out.
+	t.Run("the disk change stays ahead of new coordinators", func(t *testing.T) {
+		_, calls := update(t, "m6i.xlarge", "m6i.4xlarge", 3)
+
+		r, m, g := indexOfCall(calls, resize), indexOfCall(calls, modify), indexOfCall(calls, grow)
+		if r < 0 || m < 0 || g < 0 || !(r < m && m < g) {
+			t.Errorf("want resize, disk change, scale-out in that order, got %v", calls)
+		}
 	})
 }
