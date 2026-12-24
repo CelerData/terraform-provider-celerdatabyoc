@@ -403,6 +403,10 @@ func resourceElasticCluster() *schema.Resource {
 }
 
 func customizeElDiff(ctx context.Context, d *schema.ResourceDiff, m interface{}) error {
+	if err := checkVolumeConfigSizeLimits(d, "coordinator_node_volume_config", "compute_node_volume_config"); err != nil {
+		return err
+	}
+
 	c := m.(*client.CelerdataClient)
 	clusterAPI := cluster.NewClustersAPI(c)
 	networkAPI := network.NewNetworkAPI(c)
@@ -712,6 +716,7 @@ func resourceElasticClusterCreate(ctx context.Context, d *schema.ResourceData, m
 	clusterId := resp.ClusterID
 	d.SetId(clusterId)
 	log.Printf("[INFO] The cluster deployment request has been submitted. The cluster deployment is in progress. action id:%s cluster id:%s", resp.ActionID, clusterId)
+	diags = append(diags, storageWarnings(clusterId, "coordinator and compute nodes", resp.Warnings)...)
 
 	stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
 		clusterAPI: clusterAPI,
@@ -854,7 +859,7 @@ func resourceElasticClusterCreate(ctx context.Context, d *schema.ResourceData, m
 		}
 	}
 
-	return resourceElasticClusterRead(ctx, d, m)
+	return append(diags, resourceElasticClusterRead(ctx, d, m)...)
 }
 
 func resourceElasticClusterRead(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -1398,6 +1403,7 @@ func resourceElasticClusterUpdate(ctx context.Context, d *schema.ResourceData, m
 			log.Printf("[ERROR] modify cluster volume detail failed, err:%+v", err)
 			return diag.FromErr(err)
 		}
+		diags = append(diags, storageWarnings(clusterID, "coordinator nodes", resp.Warnings)...)
 
 		infraActionId := resp.ActionID
 		if len(infraActionId) > 0 {
@@ -1560,6 +1566,7 @@ func resourceElasticClusterUpdate(ctx context.Context, d *schema.ResourceData, m
 			log.Printf("[ERROR] modify cluster volume detail failed, err:%+v", err)
 			return diag.FromErr(err)
 		}
+		diags = append(diags, storageWarnings(clusterID, "compute nodes", resp.Warnings)...)
 
 		infraActionId := resp.ActionID
 		if len(infraActionId) > 0 {

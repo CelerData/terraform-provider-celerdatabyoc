@@ -795,6 +795,10 @@ func validateMultiAzConversionTarget(old, target *network.Network) error {
 }
 
 func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}) error {
+	if err := checkEl2VolumeSizeLimits(d); err != nil {
+		return err
+	}
+
 	c := m.(*client.CelerdataClient)
 	clusterAPI := cluster.NewClustersAPI(c)
 	networkAPI := network.NewNetworkAPI(c)
@@ -1501,6 +1505,7 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 	clusterId := resp.ClusterID
 	defaultWarehouseId := resp.DefaultWarehouseId
 	d.SetId(clusterId)
+	diags = append(diags, storageWarnings(clusterId, "coordinator nodes and default warehouse", resp.Warnings)...)
 	stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
 		clusterAPI: clusterAPI,
 		clusterID:  resp.ClusterID,
@@ -1707,18 +1712,11 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 	}
 
 	// create normal warehouses
-	for _, v := range normalWhMaps {
-		errDiag := createWarehouse(ctx, clusterAPI, clusterId, v)
-		if errDiag != nil {
-			return diag.Diagnostics{
-				diag.Diagnostic{
-					Severity: diag.Error,
-					Summary:  fmt.Sprintf("Create warehouse[%s] failed. %s", v["name"].(string), errDiag[0].Summary),
-					Detail:   errDiag[0].Detail,
-				},
-			}
-		}
+	whDiags := createWarehouses(ctx, clusterAPI, clusterId, normalWhMaps)
+	if whDiags.HasError() {
+		return whDiags
 	}
+	diags = append(diags, whDiags...)
 
 	RunScripts(ctx, RunScriptsReq{
 		ResourceData:       d,
@@ -2451,12 +2449,6 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		}
 	}
 
-	if d.HasChange("coordinator_node_volume_config") {
-		if diags := handleFEVolumeConfigChange(ctx, d, clusterAPI, clusterId); diags != nil {
-			return diags
-		}
-	}
-
 	if d.HasChange("coordinator_node_volume_autoscaling") && !d.IsNewResource() {
 		_, v := d.GetChange("coordinator_node_volume_autoscaling")
 		vList := v.([]interface{})
@@ -2581,13 +2573,19 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(fmt.Errorf("get network (%s): %s", d.Get("network_id").(string), err.Error()))
 	}
 
-	if diags := handleWarehousesChange(ctx, d, clusterAPI, clusterId, netResp.Network.MultiAz, customAmiChanged); diags != nil {
-		return diags
+	// The storage handlers below (warehouse changes, coordinator volume, new warehouses) may
+	// return warnings from the control plane on success, so only an error ends the update.
+	whDiags := handleWarehousesChange(ctx, d, clusterAPI, clusterId, netResp.Network.MultiAz, customAmiChanged)
+	if whDiags.HasError() {
+		return whDiags
 	}
+	diags = append(diags, whDiags...)
 
-	if diags := handleDefaultWarehouseChange(ctx, d, clusterAPI, clusterId, netResp.Network.MultiAz, customAmiChanged); diags != nil {
-		return diags
+	whDiags = handleDefaultWarehouseChange(ctx, d, clusterAPI, clusterId, netResp.Network.MultiAz, customAmiChanged)
+	if whDiags.HasError() {
+		return whDiags
 	}
+	diags = append(diags, whDiags...)
 
 	switch {
 	case feScaleUpChanged && customAmiChanged:
@@ -2605,6 +2603,19 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		}
 	}
 
+	// The coordinator disks are modified after the resize above and before the scale-out
+	// below. After the resize, because the control plane computes its storage warnings from
+	// the instance type it has on record when the disks are modified, and the resize itself
+	// returns none: the other way round the warning is about the old type. Before the
+	// scale-out, so that new coordinators start with the new disk settings.
+	if d.HasChange("coordinator_node_volume_config") {
+		volumeDiags := handleFEVolumeConfigChange(ctx, d, clusterAPI, clusterId)
+		if volumeDiags.HasError() {
+			return volumeDiags
+		}
+		diags = append(diags, volumeDiags...)
+	}
+
 	// ---- ADD ----
 	if needFeScaleOut(d) {
 		if diags := handleFEScaleOut(ctx, d, clusterAPI, clusterId); diags != nil {
@@ -2612,9 +2623,11 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 		}
 	}
 
-	if diags := handleCreateWarehouses(ctx, d, clusterAPI, clusterId); diags != nil {
-		return diags
+	whDiags = handleCreateWarehouses(ctx, d, clusterAPI, clusterId)
+	if whDiags.HasError() {
+		return whDiags
 	}
+	diags = append(diags, whDiags...)
 
 	// May carry warnings for count changes left to an active autoscaler.
 	scaleDiags = handleScaleOutWarehouses(ctx, d, clusterAPI, clusterId)
@@ -2698,6 +2711,9 @@ func setWarehouseAutoScalingPolicy(ctx context.Context, clusterAPI cluster.IClus
 	return nil
 }
 
+// createWarehouse creates one warehouse and applies its settings. On success the result is nil
+// or holds only warnings: the storage warnings of the control plane. Callers must check
+// HasError, not nil.
 func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, clusterId string, whParamMap map[string]interface{}) diag.Diagnostics {
 
 	warehouseName := whParamMap["name"].(string)
@@ -2754,6 +2770,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		return diag.FromErr(err)
 	}
 	log.Printf("[DEBUG] Create warehouse, resp:%+v", resp)
+	warnings := storageWarnings(clusterId, warehouseTarget(warehouseName), resp.Warnings)
 
 	warehouseId := resp.WarehouseId
 	infraActionId := resp.ActionID
@@ -2901,10 +2918,37 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 			}
 		}
 	}
-	return nil
+	return warnings
 }
 
+// createWarehouses creates the warehouses of a new cluster in order. It stops at the first
+// failure, which it reports under the warehouse's name; otherwise it returns the warnings the
+// control plane attached to the warehouses it created.
+func createWarehouses(ctx context.Context, clusterAPI cluster.IClusterAPI, clusterId string, whParamMaps []map[string]interface{}) diag.Diagnostics {
+	var diags diag.Diagnostics
+	for _, v := range whParamMaps {
+		whDiags := createWarehouse(ctx, clusterAPI, clusterId, v)
+		for _, dg := range whDiags {
+			if dg.Severity == diag.Error {
+				return diag.Diagnostics{
+					diag.Diagnostic{
+						Severity: diag.Error,
+						Summary:  fmt.Sprintf("Create warehouse[%s] failed. %s", v["name"].(string), dg.Summary),
+						Detail:   dg.Detail,
+					},
+				}
+			}
+		}
+		diags = append(diags, whDiags...)
+	}
+	return diags
+}
+
+// updateWarehouse applies the changes of one existing warehouse. On success the result is nil
+// or holds only warnings: the storage warnings of the control plane. Callers must check
+// HasError, not nil.
 func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool) diag.Diagnostics {
+	var warnings diag.Diagnostics
 	csp := req.d.Get("csp").(string)
 	region := req.d.Get("region").(string)
 	clusterAPI := req.clusterAPI
@@ -3029,6 +3073,7 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			if err != nil {
 				return diag.FromErr(fmt.Errorf("failed to scale warehouse size, clusterId:%s warehouseId:%s, errMsg:%s", clusterId, warehouseId, err))
 			}
+			warnings = append(warnings, storageWarnings(clusterId, warehouseTarget(warehouseName), resp.Warnings)...)
 
 			stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
 				clusterAPI: clusterAPI,
@@ -3128,6 +3173,10 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			log.Printf("[ERROR] modify warehouse[%s] volume config failed, err:%+v", warehouseName, err)
 			return diag.FromErr(err)
 		}
+		// Replaces what scale-size answered above, the only thing warnings can hold here. That
+		// answer was for the new instance type with the disks as they still were; this one is
+		// for the disks as they end up, with every unchanged setting included.
+		warnings = storageWarnings(clusterId, warehouseTarget(warehouseName), modifyVolumeResp.Warnings)
 		infraActionId := modifyVolumeResp.ActionID
 		if len(infraActionId) > 0 {
 			infraActionResp, err := WaitClusterInfraActionStateChangeComplete(ctx, &waitStateReq{
@@ -3307,7 +3356,7 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 		return errDiag
 	}
 
-	return nil
+	return warnings
 }
 
 func deleteWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, clusterId, warehouseId string) (diags diag.Diagnostics) {
@@ -3681,6 +3730,10 @@ func handleFEScaleOut(ctx context.Context, d *schema.ResourceData, clusterAPI cl
 	return nil
 }
 
+// handleFEVolumeConfigChange modifies the coordinator disks. Only the fields that changed are
+// sent; 0 tells the control plane to keep the stored value. On success the result is nil or
+// holds only warnings: the storage warnings of the control plane. Callers must check HasError,
+// not nil.
 func handleFEVolumeConfigChange(ctx context.Context, d *schema.ResourceData, clusterAPI cluster.IClusterAPI, clusterId string) diag.Diagnostics {
 	o, n := d.GetChange("coordinator_node_volume_config")
 
@@ -3715,10 +3768,11 @@ func handleFEVolumeConfigChange(ctx context.Context, d *schema.ResourceData, clu
 		log.Printf("[ERROR] modify cluster volume detail failed, err:%+v", err)
 		return diag.FromErr(err)
 	}
+	warnings := storageWarnings(clusterId, "coordinator nodes", resp.Warnings)
 
 	infraActionId := resp.ActionID
 	if len(infraActionId) == 0 {
-		return nil
+		return warnings
 	}
 
 	infraActionResp, err := WaitClusterInfraActionStateChangeComplete(ctx, &waitStateReq{
@@ -3754,7 +3808,7 @@ func handleFEVolumeConfigChange(ctx context.Context, d *schema.ResourceData, clu
 		}}
 	}
 
-	return nil
+	return warnings
 }
 
 func handleCoordinatorNodeConfigsChange(ctx context.Context, d *schema.ResourceData, clusterAPI cluster.IClusterAPI, clusterId string) diag.Diagnostics {
@@ -3790,7 +3844,8 @@ func handleDefaultWarehouseChange(ctx context.Context, d *schema.ResourceData, c
 	whExternalInfo := &cluster.WarehouseExternalInfo{}
 	json.Unmarshal([]byte(whExternalInfoStr), whExternalInfo)
 
-	diags := updateWarehouse(ctx, &UpdateWarehouseReq{
+	// The result may hold storage warnings only; the caller checks HasError.
+	return updateWarehouse(ctx, &UpdateWarehouseReq{
 		d:                d,
 		clusterAPI:       clusterAPI,
 		clusterId:        clusterId,
@@ -3799,10 +3854,6 @@ func handleDefaultWarehouseChange(ctx context.Context, d *schema.ResourceData, c
 		whExternalInfo:   whExternalInfo,
 		customAmiChanged: customAmiChanged,
 	}, multiAz)
-	if diags != nil {
-		return diags
-	}
-	return nil
 }
 
 func handleWarehousesChange(ctx context.Context, d *schema.ResourceData, clusterAPI cluster.IClusterAPI, clusterId string, multiAz bool, customAmiChanged bool) diag.Diagnostics {
@@ -3821,6 +3872,8 @@ func handleWarehousesChange(ctx context.Context, d *schema.ResourceData, cluster
 		oldWhMap[whMap["name"].(string)] = whMap
 	}
 
+	// Storage warnings are collected; only an error stops the remaining warehouses.
+	var diags diag.Diagnostics
 	for _, v := range newV {
 		newWh := v.(map[string]interface{})
 		whName := newWh["name"].(string)
@@ -3829,7 +3882,7 @@ func handleWarehousesChange(ctx context.Context, d *schema.ResourceData, cluster
 			whExternalInfo := &cluster.WarehouseExternalInfo{}
 			json.Unmarshal([]byte(whExternalInfoStr), whExternalInfo)
 
-			diags := updateWarehouse(ctx, &UpdateWarehouseReq{
+			whDiags := updateWarehouse(ctx, &UpdateWarehouseReq{
 				d:                d,
 				clusterAPI:       clusterAPI,
 				clusterId:        clusterId,
@@ -3838,13 +3891,14 @@ func handleWarehousesChange(ctx context.Context, d *schema.ResourceData, cluster
 				whExternalInfo:   whExternalInfo,
 				customAmiChanged: customAmiChanged,
 			}, multiAz)
-			if diags != nil {
-				return diags
+			if whDiags.HasError() {
+				return whDiags
 			}
+			diags = append(diags, whDiags...)
 		}
 	}
 
-	return nil
+	return diags
 }
 
 func handleScaleOutWarehouses(ctx context.Context, d *schema.ResourceData, clusterAPI cluster.IClusterAPI, clusterId string) diag.Diagnostics {
@@ -4128,19 +4182,22 @@ func handleCreateWarehouses(ctx context.Context, d *schema.ResourceData, cluster
 		oldWhMap[whMap["name"].(string)] = whMap
 	}
 
+	// Storage warnings are collected; only an error stops the remaining warehouses.
+	var diags diag.Diagnostics
 	for _, v := range newV {
 		newWh := v.(map[string]interface{})
 		whName := newWh["name"].(string)
 		if _, ok := oldWhMap[whName]; ok {
 			continue
 		}
-		diags := createWarehouse(ctx, clusterAPI, clusterId, newWh)
-		if diags != nil {
-			return diags
+		whDiags := createWarehouse(ctx, clusterAPI, clusterId, newWh)
+		if whDiags.HasError() {
+			return whDiags
 		}
+		diags = append(diags, whDiags...)
 	}
 
-	return nil
+	return diags
 }
 
 func handleRangerConfigIDChange(ctx context.Context, d *schema.ResourceData, clusterAPI cluster.IClusterAPI, clusterId string) diag.Diagnostics {

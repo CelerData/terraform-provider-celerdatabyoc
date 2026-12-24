@@ -13,6 +13,20 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
+// Per-disk size limits of a data volume. "GB" in this product is what EBS calls GiB.
+const (
+	// MaxAwsVolumeSizeGB is the AWS gp3 limit (64 TiB).
+	MaxAwsVolumeSizeGB = 65536
+	// MaxVolumeSizeGB is the limit on every other cloud.
+	MaxVolumeSizeGB = 16000
+)
+
+// volumeSizeRange words the allowed range of a per-disk size argument whose minimum is min.
+func volumeSizeRange(min int) string {
+	return fmt.Sprintf("The range of values is: [%d,%d] on AWS and [%d,%d] on other clouds",
+		min, MaxAwsVolumeSizeGB, min, MaxVolumeSizeGB)
+}
+
 func ValidatePassword() schema.SchemaValidateDiagFunc {
 	return func(v interface{}, p cty.Path) diag.Diagnostics {
 		value := v.(string)
@@ -64,11 +78,11 @@ func ValidateVolumeAutoscalingStepBySize() schema.SchemaValidateDiagFunc {
 		value := v.(int)
 		var diags diag.Diagnostics
 
-		if value < 5 || value > 16000 {
+		if value < 5 || value > MaxAwsVolumeSizeGB {
 			diag := diag.Diagnostic{
 				Severity: diag.Error,
 				Summary:  "Invalid value",
-				Detail:   "Param `expansion_step_per_node` is invalid. The range of values is: [5,16000]",
+				Detail:   "Param `expansion_step_per_node` is invalid. " + volumeSizeRange(5),
 			}
 			diags = append(diags, diag)
 		}
@@ -98,11 +112,11 @@ func ValidateVolumeAutoscalingMax() schema.SchemaValidateDiagFunc {
 		value := v.(int)
 		var diags diag.Diagnostics
 
-		if value < 50 || value > 16000 {
+		if value < 50 || value > MaxAwsVolumeSizeGB {
 			diag := diag.Diagnostic{
 				Severity: diag.Error,
 				Summary:  "Invalid value",
-				Detail:   "Param `max_size_per_node` is invalid. The range of values is: [50,16000]",
+				Detail:   "Param `max_size_per_node` is invalid. " + volumeSizeRange(50),
 			}
 			diags = append(diags, diag)
 		}
@@ -110,22 +124,52 @@ func ValidateVolumeAutoscalingMax() schema.SchemaValidateDiagFunc {
 	}
 }
 
+// ValidateVolumeSize checks a per-disk size against the widest range any cloud allows. The
+// schema does not see `csp`; the resources' CustomizeDiff applies the bound of the cluster's
+// cloud with CheckVolumeSizeForCsp.
 func ValidateVolumeSize() schema.SchemaValidateDiagFunc {
 	return func(v interface{}, p cty.Path) diag.Diagnostics {
 		value := v.(int)
 		var diags diag.Diagnostics
 
-		m := 16 * 1000
-		if value <= 0 || value > m {
+		if value <= 0 || value > MaxAwsVolumeSizeGB {
 			diag := diag.Diagnostic{
 				Severity: diag.Error,
 				Summary:  "Invalid value",
-				Detail:   fmt.Sprintf("Param `vol_size` is invalid. The range of values is: [1,%d]", m),
+				Detail:   "Param `vol_size` is invalid. " + volumeSizeRange(1),
 			}
 			diags = append(diags, diag)
 		}
 		return diags
 	}
+}
+
+// MaxVolumeSizeGBForCsp returns the largest size, in GB, of one data disk of a cluster on csp.
+func MaxVolumeSizeGBForCsp(csp string) int {
+	if csp == cluster.CSP_AWS {
+		return MaxAwsVolumeSizeGB
+	}
+	return MaxVolumeSizeGB
+}
+
+// CheckVolumeSizeForCsp enforces the per-cloud upper bound on a disk size, which schema
+// validation cannot: ValidateVolumeSize, ValidateVolumeAutoscalingMax and
+// ValidateVolumeAutoscalingStepBySize do not see `csp`, so they accept everything up to the AWS
+// limit. param names the argument in the error. An empty csp (not known yet while planning) is
+// accepted; the check runs again once the value is known.
+func CheckVolumeSizeForCsp(csp, param string, size int) error {
+	if csp == "" {
+		return nil
+	}
+	limit := MaxVolumeSizeGBForCsp(csp)
+	if size <= limit {
+		return nil
+	}
+	if csp == cluster.CSP_AWS {
+		return fmt.Errorf("`%s` (%d) exceeds the maximum of %d GB per disk", param, size, limit)
+	}
+	return fmt.Errorf("`%s` (%d) exceeds the maximum of %d GB per disk for clusters on %s; larger disks (up to %d GB) are supported only on AWS",
+		param, size, limit, csp, MaxAwsVolumeSizeGB)
 }
 
 func ValidateSchedulingPolicyTimeZone(i interface{}, k string) ([]string, []error) {
