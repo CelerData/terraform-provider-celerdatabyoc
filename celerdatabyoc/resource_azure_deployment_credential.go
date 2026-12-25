@@ -100,6 +100,7 @@ func azureResourceDeploymentCredentialUpdate(ctx context.Context, d *schema.Reso
 			Sk:     d.Get("client_secret_value").(string),
 		})
 		if err != nil {
+			d.Partial(true) // the state keeps the old values, so the next plan shows the change again
 			return diag.FromErr(err)
 		}
 	}

@@ -137,6 +137,7 @@ func resourceDataCredentialUpdate(ctx context.Context, d *schema.ResourceData, m
 			Csp:           "aws",
 		})
 		if err != nil {
+			d.Partial(true) // the state keeps the old values, so the next plan shows the change again
 			return diag.Errorf("update data credential[%s] policy version[%s] failed, err:%s", credID, pVersion, err.Error())
 		}
 	}

@@ -158,6 +158,7 @@ func resourceRangerConfigUpdate(ctx context.Context, d *schema.ResourceData, m i
 
 	err := cli.UpdateRangerConfig(ctx, req)
 	if err != nil {
+		d.Partial(true) // the state keeps the old values, so the next plan shows the change again
 		return diag.FromErr(err)
 	}
 
@@ -175,7 +176,21 @@ func resourceRangerConfigRead(ctx context.Context, d *schema.ResourceData, m int
 	}
 	if resp == nil || resp.RangerConfig.BizID == "" {
 		d.SetId("")
+		return diags
 	}
+
+	cfg := resp.RangerConfig
+	d.Set("name", cfg.Name)
+	d.Set("scope", cfg.Scope)
+	d.Set("ranger_starrocks_security_xml_path", cfg.RangerStarrocksSecurityXmlPath)
+	d.Set("ranger_starrocks_audit_xml_path", cfg.RangerStarrocksAuditXmlPath)
+	d.Set("ranger_starrocks_policymgr_ssl_xml_path", cfg.RangerStarrocksPolicymgrSslXmlPath)
+	d.Set("ranger_starrocks_trust_store_path", cfg.RangerStarrocksTrustStorePath)
+	d.Set("ranger_starrocks_trust_store_cred_path", cfg.RangerStarrocksTrustStoreCredPath)
+	d.Set("ranger_starrocks_key_store_path", cfg.RangerStarrocksKeyStorePath)
+	d.Set("ranger_starrocks_key_store_cred_path", cfg.RangerStarrocksKeyStoreCredPath)
+	d.Set("ranger_hive_security_xml_path", cfg.RangerHiveSecurityXmlPath)
+	d.Set("ranger_hive_audit_xml_path", cfg.RangerHiveAuditXmlPath)
 	return diags
 }
 
