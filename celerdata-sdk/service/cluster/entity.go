@@ -303,6 +303,9 @@ type DeployResp struct {
 	ClusterID          string `json:"cluster_id" mapstructure:"cluster_id"`
 	ActionID           string `json:"action_id" mapstructure:"action_id"`
 	DefaultWarehouseId string `json:"default_warehouse_id" mapstructure:"default_warehouse_id"`
+	// Warnings are non-blocking notices from the control plane: the configured disk IOPS or
+	// throughput exceed the instance type's baseline EBS limits. Absent when there is none.
+	Warnings []string `json:"warnings" mapstructure:"warnings"`
 }
 
 type Module struct {
@@ -637,6 +640,9 @@ type ModifyClusterVolumeReq struct {
 
 type ModifyClusterVolumeResp struct {
 	ActionID string `json:"action_id" mapstructure:"action_id"`
+	// Warnings are non-blocking notices from the control plane: the configured disk IOPS or
+	// throughput exceed the instance type's baseline EBS limits. Absent when there is none.
+	Warnings []string `json:"warnings" mapstructure:"warnings"`
 }
 
 type ClusterInfo struct {
@@ -694,6 +700,9 @@ type CreateWarehouseReq struct {
 type CreateWarehouseResp struct {
 	WarehouseId string `json:"warehouse_id" mapstructure:"warehouse_id"`
 	ActionID    string `json:"action_id" mapstructure:"action_id"`
+	// Warnings are non-blocking notices from the control plane: the configured disk IOPS or
+	// throughput exceed the instance type's baseline EBS limits. Absent when there is none.
+	Warnings []string `json:"warnings" mapstructure:"warnings"`
 }
 
 type SetWarehouseResumeWithClusterReq struct {
@@ -721,6 +730,9 @@ type ScaleWarehouseSizeReq struct {
 
 type ScaleWarehouseSizeResp struct {
 	ActionID string `json:"action_id" mapstructure:"action_id"`
+	// Warnings are non-blocking notices from the control plane: the configured disk IOPS or
+	// throughput exceed the instance type's baseline EBS limits. Absent when there is none.
+	Warnings []string `json:"warnings" mapstructure:"warnings"`
 }
 
 type ResumeWarehouseReq struct {
