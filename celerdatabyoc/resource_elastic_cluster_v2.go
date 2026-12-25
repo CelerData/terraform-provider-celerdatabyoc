@@ -177,11 +177,18 @@ func resourceElasticClusterV2() *schema.Resource {
 							Optional:     true,
 							Default:      3,
 							ValidateFunc: validation.IntAtLeast(1),
-							Description:  "Total compute node count. When distribution_policy is \"multi_az\", must be a positive multiple of len(specified_azs). While auto_scaling_policy is active this is the declared (initial) count only: the autoscaler owns the live count, and changes to this value are saved but not applied until auto_scaling_policy is removed. min_size/max_size only bound the autoscaler's moves and do not resize the warehouse by themselves.",
+							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs). While auto_scaling_policy is active this is the declared (initial) count only: the autoscaler owns the live count, and changes to this value are saved but not applied until auto_scaling_policy is removed. min_size/max_size only bound the autoscaler's moves and do not resize the warehouse by themselves.",
+						},
+						"deployment_mode": {
+							Type:         schema.TypeString,
+							Optional:     true,
+							ValidateFunc: validation.StringInSlice([]string{DEPLOYMENT_MODE_GROUP, DEPLOYMENT_MODE_NODE}, false),
+							Description:  "How compute nodes are placed across AZs. \"Group\" runs one CN group in each of specified_azs (1 to 3 AZs); \"Node\" spreads the nodes of one CN group over specified_azs (2 or 3 AZs), or over all AZs of the cluster when it is left out.",
 						},
 						"distribution_policy": {
-							Type:     schema.TypeString,
-							Optional: true,
+							Type:       schema.TypeString,
+							Optional:   true,
+							Deprecated: "Use deployment_mode instead.",
 							ValidateFunc: validation.StringInSlice([]string{
 								SPECIFY_AZ,
 								CROSSING_AZ,
@@ -192,6 +199,7 @@ func resourceElasticClusterV2() *schema.Resource {
 						"specify_az": {
 							Type:             schema.TypeString,
 							Optional:         true,
+							Deprecated:       "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
 							DiffSuppressFunc: suppressPinnedSpecifyAzDiff,
 						},
 						"specified_azs": {
@@ -320,11 +328,18 @@ func resourceElasticClusterV2() *schema.Resource {
 							Optional:     true,
 							Default:      3,
 							ValidateFunc: validation.IntAtLeast(1),
-							Description:  "Total compute node count. When distribution_policy is \"multi_az\", must be a positive multiple of len(specified_azs). While auto_scaling_policy is active this is the declared (initial) count only: the autoscaler owns the live count, and changes to this value are saved but not applied until auto_scaling_policy is removed. min_size/max_size only bound the autoscaler's moves and do not resize the warehouse by themselves.",
+							Description:  "Total compute node count. When deployment_mode is \"Group\" with 2 or 3 specified_azs, must be a positive multiple of len(specified_azs). While auto_scaling_policy is active this is the declared (initial) count only: the autoscaler owns the live count, and changes to this value are saved but not applied until auto_scaling_policy is removed. min_size/max_size only bound the autoscaler's moves and do not resize the warehouse by themselves.",
+						},
+						"deployment_mode": {
+							Type:         schema.TypeString,
+							Optional:     true,
+							ValidateFunc: validation.StringInSlice([]string{DEPLOYMENT_MODE_GROUP, DEPLOYMENT_MODE_NODE}, false),
+							Description:  "How compute nodes are placed across AZs. \"Group\" runs one CN group in each of specified_azs (1 to 3 AZs); \"Node\" spreads the nodes of one CN group over specified_azs (2 or 3 AZs), or over all AZs of the cluster when it is left out.",
 						},
 						"distribution_policy": {
-							Type:     schema.TypeString,
-							Optional: true,
+							Type:       schema.TypeString,
+							Optional:   true,
+							Deprecated: "Use deployment_mode instead.",
 							ValidateFunc: validation.StringInSlice([]string{
 								SPECIFY_AZ,
 								CROSSING_AZ,
@@ -335,6 +350,7 @@ func resourceElasticClusterV2() *schema.Resource {
 						"specify_az": {
 							Type:             schema.TypeString,
 							Optional:         true,
+							Deprecated:       "Use deployment_mode = \"Group\" with one AZ in specified_azs instead.",
 							DiffSuppressFunc: suppressPinnedSpecifyAzDiff,
 						},
 						"specified_azs": {
@@ -925,6 +941,9 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 				if len(vMap["distribution_policy"].(string)) > 0 {
 					return errors.New("in single-AZ deployment mode, the distribution_policy parameter of warehouse must be empty")
 				}
+				if usesDeploymentMode(vMap) {
+					return errors.New("in single-AZ deployment mode, the deployment_mode parameter of warehouse must be empty")
+				}
 			}
 		}
 	} else if netIDChanged {
@@ -955,8 +974,7 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 	rawConfig := d.GetRawConfig()
 	for i, v := range warehouses {
 		vMap := v.(map[string]interface{})
-		policy := vMap["distribution_policy"].(string)
-		azs := toStringSlice(vMap["specified_azs"])
+		deploymentMode := usesDeploymentMode(vMap)
 		cnc := vMap["compute_node_count"].(int)
 		rawWh := rawConfig.GetAttr("default_warehouse").Index(cty.NumberIntVal(0))
 		if i > 0 {
@@ -975,43 +993,56 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 			whLabel = fmt.Sprintf("warehouse %q", whName)
 			oldWhMap = oldWhByName[whName]
 		}
-		var oldPolicy string
+		if deploymentMode {
+			// AZs that are only known at apply time cannot be checked yet.
+			if !rawWh.GetAttr("specified_azs").IsWhollyKnown() {
+				continue
+			}
+			if err := validateDeploymentMode(whLabel, vMap); err != nil {
+				return err
+			}
+		}
+		placement := placementOf(vMap)
+		policy, azs := placement.policy, placement.specifiedAZs
+
+		var oldPlacement warehousePlacement
 		// oldCount is the live node count the backend's distribution math runs on;
 		// oldDeclaredCount is what the user declared, which differs from it while
 		// auto scaling or scheduled scaling has moved the warehouse.
 		var oldCount, oldDeclaredCount, oldCngroupCount, oldCngroupSize int
-		var oldSpecifiedAZs []string
 		if oldWhMap != nil {
-			oldPolicy, _ = oldWhMap["distribution_policy"].(string)
+			oldPlacement = placementOf(oldWhMap)
 			oldCount = liveNodeCount(oldWhMap)
 			oldDeclaredCount, _ = oldWhMap["compute_node_count"].(int)
 			oldCngroupCount, _ = oldWhMap["cngroup_count"].(int)
 			oldCngroupSize, _ = oldWhMap["cngroup_size"].(int)
-			oldSpecifiedAZs = toStringSlice(oldWhMap["specified_azs"])
 		}
-
-		if policy == CROSSING_AZ && oldPolicy == MULTI_AZ {
-			return fmt.Errorf("switching distribution_policy from %q to %q is not supported (%s)", MULTI_AZ, CROSSING_AZ, whLabel)
+		oldPolicy, oldSpecifiedAZs := oldPlacement.policy, oldPlacement.specifiedAZs
+		// Errors use the words of the form the block is written in.
+		condition := "distribution_policy is \"multi_az\""
+		if deploymentMode {
+			condition = "deployment_mode is \"Group\" with 2 or 3 AZs"
 		}
+		from, to := oldPlacement.describe(deploymentMode), placement.describe(deploymentMode)
 
 		if policy == MULTI_AZ {
-			if len(vMap["specify_az"].(string)) > 0 {
+			if len(placement.specifyAZ) > 0 {
 				return errors.New("specify_az must be empty when distribution_policy is \"multi_az\"")
 			}
 			if len(azs) < 2 || len(azs) > 3 {
 				return errors.New("in multi_az distribution policy, specified_azs must contain 2 or 3 AZs")
 			}
 			if !userSetComputeNodeCount {
-				return errors.New("compute_node_count is required when distribution_policy is \"multi_az\"")
+				return fmt.Errorf("compute_node_count is required when %s", condition)
 			}
 			if cnc <= 0 || cnc%len(azs) != 0 {
-				return fmt.Errorf("compute_node_count (%d) must be a positive multiple of len(specified_azs) (%d) when distribution_policy is \"multi_az\"", cnc, len(azs))
+				return fmt.Errorf("compute_node_count (%d) must be a positive multiple of len(specified_azs) (%d) when %s", cnc, len(azs), condition)
 			}
 			// Preserves source group-scaling partitions on the target per-AZ layout.
 			if oldPolicy == SPECIFY_AZ && oldCount > 0 {
 				expected := oldCount * len(azs)
 				if cnc != expected {
-					return fmt.Errorf("switching %s from specify_az to multi_az requires compute_node_count to be %d (current %d multiplied by %d AZs)", whLabel, expected, oldCount, len(azs))
+					return fmt.Errorf("switching %s from %s to %s requires compute_node_count to be %d (current %d multiplied by %d AZs)", whLabel, from, to, expected, oldCount, len(azs))
 				}
 			}
 			// multi_az AZ-count change (2↔3): backend keeps per-AZ count fixed
@@ -1023,11 +1054,11 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 				}
 				expected := oldCount / len(oldSpecifiedAZs) * len(azs)
 				if cnc != expected {
-					return fmt.Errorf("changing %s multi_az specified_azs from %d to %d AZs requires compute_node_count to be %d (current %d × %d / %d)", whLabel, len(oldSpecifiedAZs), len(azs), expected, oldCount, len(azs), len(oldSpecifiedAZs))
+					return fmt.Errorf("changing %s specified_azs from %d to %d AZs requires compute_node_count to be %d (current %d × %d / %d)", whLabel, len(oldSpecifiedAZs), len(azs), expected, oldCount, len(azs), len(oldSpecifiedAZs))
 				}
 			}
-		} else {
-			if policy != SPECIFY_AZ && len(vMap["specify_az"].(string)) > 0 {
+		} else if !deploymentMode {
+			if policy != SPECIFY_AZ && len(placement.specifyAZ) > 0 {
 				return errors.New("specify_az parameter only takes effect when the distribution_policy value is \"specify_az\"")
 			}
 			if len(azs) > 0 {
@@ -1049,7 +1080,7 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 		// multi_az → specify_az: backend chunks new VMs with the source
 		// cngroup_size, so compute_node_count must divide cleanly.
 		if oldPolicy == MULTI_AZ && policy == SPECIFY_AZ && oldCngroupSize > 0 && cnc%oldCngroupSize != 0 {
-			return fmt.Errorf("%s switching from multi_az to specify_az requires compute_node_count %d to be a multiple of current cngroup_size %d", whLabel, cnc, oldCngroupSize)
+			return fmt.Errorf("%s switching from %s to %s requires compute_node_count %d to be a multiple of current cngroup_size %d", whLabel, from, to, cnc, oldCngroupSize)
 		}
 	}
 
@@ -1322,7 +1353,7 @@ func markWarehouseCngroupUnknown(d *schema.ResourceDiff) {
 // markWarehouseNodeFieldsUnknown marks the backend-derived node fields of the
 // warehouse at prefix Unknown when the apply will move its nodes.
 func markWarehouseNodeFieldsUnknown(d *schema.ResourceDiff, prefix string, oldWh, newWh map[string]interface{}) {
-	triggers := []string{"distribution_policy", "specified_azs"}
+	triggers := []string{"deployment_mode", "distribution_policy", "specified_azs"}
 	// A count change left to the autoscaler resizes nothing.
 	if !autoScalingOwnsNodeCount(oldWh, newWh) {
 		triggers = append(triggers, "compute_node_count")
@@ -1459,14 +1490,15 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 		defaultWHTags = tags
 	}
 
+	defaultPlacement := placementOf(defaultWhMap)
 	defaultWarehouseItem := &cluster.ClusterItem{
 		Type:               cluster.ClusterModuleTypeWarehouse,
 		Name:               defaultWhMap["name"].(string),
 		Num:                uint32(defaultWhMap["compute_node_count"].(int)),
 		InstanceType:       defaultWhMap["compute_node_size"].(string),
-		DistributionPolicy: defaultWhMap["distribution_policy"].(string),
-		SpecifyAZ:          defaultWhMap["specify_az"].(string),
-		SpecifiedAZs:       toStringSlice(defaultWhMap["specified_azs"]),
+		DistributionPolicy: defaultPlacement.policy,
+		SpecifyAZ:          defaultPlacement.specifyAZ,
+		SpecifiedAZs:       defaultPlacement.specifiedAZs,
 		Tags:               defaultWHTags,
 		DiskInfo: &cluster.DiskInfo{
 			Number:  2,
@@ -1960,7 +1992,13 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 		whMap["cngroup_size"] = cngroupSize
 		whMap["cngroup_count"] = int(v.CngroupCount)
 		whMap["resource_tags"] = whTags
-		setWarehouseAZPlacement(whMap, netResp.Network.MultiAz, v)
+		var priorWh map[string]interface{}
+		if !isDefaultWarehouse {
+			priorWh = warehouseByName(d.Get("warehouse"), warehouseName)
+		} else if prior := d.Get("default_warehouse").([]interface{}); len(prior) > 0 {
+			priorWh, _ = prior[0].(map[string]interface{})
+		}
+		setPlacementAttrs(whMap, priorWh, v, netResp.Network.MultiAz)
 
 		whModule := v.Module
 		if !whModule.IsInstanceStore {
@@ -2748,6 +2786,7 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		whTags = tags
 	}
 
+	placement := placementOf(whParamMap)
 	req := &cluster.CreateWarehouseReq{
 		ClusterId:          clusterId,
 		Name:               warehouseName,
@@ -2757,9 +2796,9 @@ func createWarehouse(ctx context.Context, clusterAPI cluster.IClusterAPI, cluste
 		VolumeNum:          int32(diskNumber),
 		Iops:               int64(iops),
 		Throughput:         int64(throughput),
-		DistributionPolicy: whParamMap["distribution_policy"].(string),
-		SpecifyAZ:          whParamMap["specify_az"].(string),
-		SpecifiedAZs:       toStringSlice(whParamMap["specified_azs"]),
+		DistributionPolicy: placement.policy,
+		SpecifyAZ:          placement.specifyAZ,
+		SpecifiedAZs:       placement.specifiedAZs,
 		Tags:               whTags,
 	}
 
@@ -2962,51 +3001,53 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 
 	warehouseName := newParamMap["name"].(string)
 
-	oldSpecifiedAZs := toStringSlice(oldParamMap["specified_azs"])
-	newSpecifiedAZs := toStringSlice(newParamMap["specified_azs"])
-	computeNodeDistributionChanged := oldParamMap["distribution_policy"].(string) != newParamMap["distribution_policy"].(string) ||
-		(newParamMap["distribution_policy"].(string) == string(cluster.DistributionPolicySpecifyAZ) && oldParamMap["specify_az"].(string) != newParamMap["specify_az"].(string)) ||
-		(newParamMap["distribution_policy"].(string) == string(cluster.DistributionPolicyMultiAZ) && !equalAsSet(oldSpecifiedAZs, newSpecifiedAZs))
-	if computeNodeDistributionChanged && multiAz {
-		distributionPolicy := newParamMap["distribution_policy"].(string)
-		specifyAz := newParamMap["specify_az"].(string)
+	placement, oldPlacement := placementOf(newParamMap), placementOf(oldParamMap)
+	if multiAz && oldPlacement.needsChangeTo(placement) {
 		computeNodeCount := uint32(newParamMap["compute_node_count"].(int))
 		resp, err := clusterAPI.ChangeWarehouseDistribution(ctx, &cluster.ChangeWarehouseDistributionReq{
 			WarehouseID:        warehouseId,
-			DistributionPolicy: distributionPolicy,
-			SpecifyAz:          specifyAz,
-			SpecifiedAZs:       newSpecifiedAZs,
+			DistributionPolicy: placement.policy,
+			SpecifyAz:          placement.specifyAZ,
+			SpecifiedAZs:       placement.specifiedAZs,
 			ComputeNodeCount:   computeNodeCount,
 		})
+		if isNoDistributionChange(err) {
+			// The warehouse is already there, but the state could not say so: a
+			// block in the deprecated form does not show the AZs of a Node warehouse.
+			log.Printf("[INFO] warehouse %s is already distributed as declared: %v", warehouseName, placement)
+			resp, err = nil, nil
+		}
 		if err != nil {
 			return diag.FromErr(fmt.Errorf("failed to change warehouse distribution, clusterId:%s warehouseId:%s, errMsg:%s", clusterId, warehouseId, err.Error()))
 		}
 
-		stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
-			clusterAPI: clusterAPI,
-			clusterID:  clusterId,
-			actionID:   resp.InfraActionId,
-			timeout:    common.DeployOrScaleClusterTimeout,
-			pendingStates: []string{
-				string(cluster.ClusterStateDeploying),
-				string(cluster.ClusterStateScaling),
-				string(cluster.ClusterStateResuming),
-				string(cluster.ClusterStateSuspending),
-				string(cluster.ClusterStateReleasing),
-				string(cluster.ClusterStateUpdating),
-			},
-			targetStates: []string{
-				string(cluster.ClusterStateRunning),
-				string(cluster.ClusterStateAbnormal),
-			},
-		})
+		if resp != nil {
+			stateResp, err := WaitClusterStateChangeComplete(ctx, &waitStateReq{
+				clusterAPI: clusterAPI,
+				clusterID:  clusterId,
+				actionID:   resp.InfraActionId,
+				timeout:    common.DeployOrScaleClusterTimeout,
+				pendingStates: []string{
+					string(cluster.ClusterStateDeploying),
+					string(cluster.ClusterStateScaling),
+					string(cluster.ClusterStateResuming),
+					string(cluster.ClusterStateSuspending),
+					string(cluster.ClusterStateReleasing),
+					string(cluster.ClusterStateUpdating),
+				},
+				targetStates: []string{
+					string(cluster.ClusterStateRunning),
+					string(cluster.ClusterStateAbnormal),
+				},
+			})
 
-		if err != nil {
-			return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, err.Error()))
-		}
+			if err != nil {
+				return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, err.Error()))
+			}
 
-		if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
-			return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, stateResp.AbnormalReason))
+			if stateResp.ClusterState == string(cluster.ClusterStateAbnormal) {
+				return diag.FromErr(fmt.Errorf("failed to wait change warehouse distribution[%s], clusterId:%s warehouseId:%s, errMsg:%s", resp.InfraActionId, clusterId, warehouseId, stateResp.AbnormalReason))
+			}
 		}
 	}
 
@@ -3330,11 +3371,11 @@ func updateWarehouse(ctx context.Context, req *UpdateWarehouseReq, multiAz bool)
 			// The autoscaler may have left the live count away from the declared
 			// one; converge now rather than on the next apply. A declared change was
 			// already sent by handleScaleWarehouses, and a distribution change
-			// carries the count itself; an enabled scheduled policy still owns it.
+			// that carries the count itself needs nothing more; an enabled scheduled policy still owns it.
 			declared := newParamMap["compute_node_count"].(int)
 			live := liveNodeCount(oldParamMap)
 			if declared == oldParamMap["compute_node_count"].(int) && declared != live && live > 0 &&
-				!(computeNodeDistributionChanged && multiAz) &&
+				!(multiAz && oldPlacement.changeSetsNodeCount(placement)) &&
 				!hasEnabledSchedulePolicy(newParamMap["scheduled_scaling_policy"]) {
 				if err := scaleWarehouseNum(ctx, clusterAPI, clusterId, warehouseId, int32(declared)); err != nil {
 					return diag.FromErr(err)
@@ -3944,15 +3985,7 @@ func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterA
 			// as perAZ × len(newAZs). Same-AZ-count membership swap leaves
 			// count unchanged on backend, so ScaleWarehouseNum must still run
 			// to apply any caller-requested count change.
-			oldPolicy := oldWh["distribution_policy"].(string)
-			newPolicy := newWh["distribution_policy"].(string)
-			if oldPolicy != newPolicy {
-				continue
-			}
-			oldAZs := toStringSlice(oldWh["specified_azs"])
-			newAZs := toStringSlice(newWh["specified_azs"])
-			if newPolicy == string(cluster.DistributionPolicyMultiAZ) &&
-				len(oldAZs) != len(newAZs) {
+			if placementOf(oldWh).changeSetsNodeCount(placementOf(newWh)) {
 				continue
 			}
 			whExternalInfoStr := whExternalInfoMap[whName].(string)
@@ -3982,15 +4015,7 @@ func handleScaleWarehouses(ctx context.Context, d *schema.ResourceData, clusterA
 		// multi_az AZ-count change). Same-AZ-count membership swap falls
 		// through to ScaleWarehouseNum so caller-requested count changes
 		// are not silently dropped.
-		oldPolicy := defaultOldWh["distribution_policy"].(string)
-		newPolicy := defaultNewWh["distribution_policy"].(string)
-		if oldPolicy != newPolicy {
-			return diags
-		}
-		oldAZs := toStringSlice(defaultOldWh["specified_azs"])
-		newAZs := toStringSlice(defaultNewWh["specified_azs"])
-		if newPolicy == string(cluster.DistributionPolicyMultiAZ) &&
-			len(oldAZs) != len(newAZs) {
+		if placementOf(defaultOldWh).changeSetsNodeCount(placementOf(defaultNewWh)) {
 			return diags
 		}
 
@@ -4324,6 +4349,7 @@ func equalAsSet(a, b []string) bool {
 		if _, ok := seen[s]; !ok {
 			return false
 		}
+		delete(seen, s) // a repeated AZ is not the same set
 	}
 	return true
 }
@@ -4636,14 +4662,20 @@ func setWarehouseAZPlacement(whMap map[string]interface{}, networkMultiAz bool, 
 //
 // MULTI_AZ is not absorbed: it never reaches state without a config asking for it, so an
 // emptied policy there is a real user-requested change and must still reach the backend.
-func suppressPinnedPolicyDiff(_, old, new string, _ *schema.ResourceData) bool {
+//
+// A block that sets deployment_mode has declared its placement, and its distribution_policy is
+// really being removed.
+func suppressPinnedPolicyDiff(k, old, new string, d *schema.ResourceData) bool {
+	if declaresDeploymentMode(strings.TrimSuffix(k, "distribution_policy"), d) {
+		return false
+	}
 	return new == "" && (old == SPECIFY_AZ || old == CROSSING_AZ)
 }
 
 // suppressPinnedSpecifyAzDiff does the same for specify_az, but only while its sibling
 // distribution_policy is itself being suppressed. Two reasons it has to be conditional:
 // ChangeWarehouseDistribution takes the pair, and updateWarehouse's
-// computeNodeDistributionChanged compares specify_az whenever the policy is SPECIFY_AZ -- so
+// placement comparison includes specify_az whenever the policy is SPECIFY_AZ -- so
 // absorbing the policy alone would still diff on the AZ and re-issue the rejected call. And
 // suppressing specify_az unconditionally would break a legitimate switch to MULTI_AZ (config
 // clears specify_az; a suppressed diff would leave the old AZ in place and trip
@@ -4662,7 +4694,7 @@ func suppressPinnedSpecifyAzDiff(k, old, new string, d *schema.ResourceData) boo
 		return false
 	}
 	policyKey := strings.TrimSuffix(k, "specify_az")
-	if policyKey == k {
+	if policyKey == k || declaresDeploymentMode(policyKey, d) {
 		return false
 	}
 	policyKey += "distribution_policy"
