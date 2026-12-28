@@ -121,6 +121,7 @@ func resourcePagerDutyIntegrationUpdate(ctx context.Context, d *schema.ResourceD
 	}
 
 	if err := api.UpdatePagerDutyIntegration(ctx, d.Id(), req); err != nil {
+		d.Partial(true) // the state keeps the old values, so the next plan shows the change again
 		return diag.FromErr(err)
 	}
 	return resourcePagerDutyIntegrationRead(ctx, d, m)

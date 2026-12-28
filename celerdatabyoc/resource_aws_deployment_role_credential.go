@@ -192,6 +192,7 @@ func resourceDeploymentRoleCredentialUpdate(ctx context.Context, d *schema.Resou
 			Csp:           "aws",
 		})
 		if err != nil {
+			d.Partial(true) // the state keeps the old values, so the next plan shows the change again
 			return diag.Errorf("update deployment credential[%s] policy version[%s] failed, err:%s", credID, pVersion, err.Error())
 		}
 	}
