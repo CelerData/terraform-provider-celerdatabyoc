@@ -46,7 +46,7 @@ This resource contains the following required arguments and optional arguments:
 
 **Optional:**
 
-- `zones`: (Forces new resource) The list of GCP zones (e.g. `["us-central1-a", "us-central1-b", "us-central1-c"]`) in which cluster nodes may be placed. **Exactly 3 zones must be supplied** (the resource enforces both `MinItems = 3` and `MaxItems = 3`). This argument is required to deploy a Multi-AZ cluster — the zones a warehouse's `specified_azs` references must be a subset of this list. For single-AZ deployments the argument is optional; if omitted, the backend chooses a default zone.
+- `zones`: (Forces new resource) The list of GCP zones (e.g. `["us-central1-a", "us-central1-b", "us-central1-c"]`) in which cluster nodes may be placed. **Exactly 3 zones must be supplied** (the resource enforces both `MinItems = 3` and `MaxItems = 3`). This argument is required to deploy a Multi-AZ cluster — the zones a warehouse's `specified_azs` references must be a subset of this list. A network configuration with `zones` is always a Multi-AZ network, so omit this argument for single-AZ deployments. To choose the zone of a single-AZ cluster, set [`availability_zone`](../resources/elastic_cluster_v2.md#availability-zone) on the cluster; if you do not, CelerData chooses the zone.
 
 - `psc_connection_id`: (Forces new resource) The ID of the [Private Service Connect](https://cloud.google.com/vpc/docs/private-service-connect) connection that you create to allow direct, secure connectivity between CelerData's VPC and your own VPC.
   
@@ -62,6 +62,29 @@ This resource contains the following required arguments and optional arguments:
 This resource exports the following attributes:'
 
 - `id`: The ID of the network configuration.
+
+## Converting a single-AZ cluster to multi-AZ
+
+A `celerdatabyoc_gcp_network` resource is always immutable (every argument forces a new resource). To convert an already-deployed single-AZ `celerdatabyoc_elastic_cluster_v2` cluster to Multi-AZ, create a **second** `celerdatabyoc_gcp_network` resource with `zones`, and repoint the cluster's `network_id` at it. See [`celerdatabyoc_elastic_cluster_v2`](../resources/elastic_cluster_v2.md#argument-reference) for the conversion's prerequisites, behavior, and failure semantics.
+
+```terraform
+# The multi-AZ conversion target. Same subnet, network_tag, and region as the original network.
+resource "celerdatabyoc_gcp_network" "multi_az" {
+  name                     = "<network_name>_multi_az"
+  region                   = celerdatabyoc_gcp_network.single_az.region
+  subnet                   = celerdatabyoc_gcp_network.single_az.subnet
+  network_tag              = celerdatabyoc_gcp_network.single_az.network_tag
+  deployment_credential_id = celerdatabyoc_gcp_network.single_az.deployment_credential_id
+  zones                    = ["<region>-a", "<region>-b", "<region>-c"] # must include the zone the cluster runs in
+}
+
+resource "celerdatabyoc_elastic_cluster_v2" "cluster" {
+  # ... other required arguments omitted; remove availability_zone if it is set ...
+
+  network_id             = celerdatabyoc_gcp_network.multi_az.id # was: celerdatabyoc_gcp_network.single_az.id
+  coordinator_node_count = 3                                     # must be >= 3 before converting
+}
+```
 
 ## See Also
 
