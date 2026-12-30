@@ -176,6 +176,7 @@ func resourceClassicCluster() *schema.Resource {
 				Type:     schema.TypeString,
 				Required: true,
 			},
+			availabilityZoneKey: availabilityZoneSchema(),
 			"expected_cluster_state": {
 				Type:         schema.TypeString,
 				Optional:     true,
@@ -566,6 +567,7 @@ func classicCustomizeElDiff(ctx context.Context, d *schema.ResourceDiff, m inter
 		}
 	}
 
+	var targetNet *network.Network
 	if len(d.Get("network_id").(string)) > 0 {
 		netResp, err := networkAPI.GetNetwork(ctx, d.Get("network_id").(string))
 		if err != nil {
@@ -575,6 +577,10 @@ func classicCustomizeElDiff(ctx context.Context, d *schema.ResourceDiff, m inter
 		if netResp.Network.MultiAz {
 			return errors.New("classic cluster does not support multi-az deployment")
 		}
+		targetNet = netResp.Network
+	}
+	if err := customizeAvailabilityZoneDiff(d, targetNet); err != nil {
+		return err
 	}
 
 	if d.HasChange("global_session_variables") && d.Get("expected_cluster_state") != string(cluster.ClusterStateRunning) {
@@ -675,6 +681,12 @@ func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interf
 	if netResp.Network.MultiAz {
 		return diag.FromErr(errors.New("classic cluster does not support multi-az deployment"))
 	}
+
+	requestedAZ, _ := configuredAvailabilityZone(d.GetRawConfig())
+	if err := (availabilityZoneUse{az: requestedAZ, csp: clusterConf.Csp, newCluster: true}).check(); err != nil {
+		return diag.FromErr(err)
+	}
+	clusterConf.AvailabilityZone = requestedAZ
 
 	if v, ok := d.GetOk("resource_tags"); ok {
 		rTags := v.(map[string]interface{})
@@ -910,7 +922,8 @@ func resourceClusterCreate(ctx context.Context, d *schema.ResourceData, m interf
 		}
 	}
 
-	return append(diags, resourceClusterRead(ctx, d, m)...)
+	diags = append(diags, resourceClusterRead(ctx, d, m)...)
+	return append(diags, availabilityZoneMismatch(d, requestedAZ)...)
 }
 
 type ClusterResp struct {
@@ -1035,6 +1048,7 @@ func resourceClusterRead(ctx context.Context, d *schema.ResourceData, m interfac
 	d.Set("cluster_name", resp.Cluster.ClusterName)
 	d.Set("data_credential_id", resp.Cluster.DataCredID)
 	d.Set("network_id", resp.Cluster.NetIfaceID)
+	d.Set(availabilityZoneKey, resp.Cluster.AvailabilityZone)
 	d.Set("deployment_credential_id", resp.Cluster.DeployCredID)
 	d.Set("be_instance_type", resp.Cluster.BeModule.InstanceType)
 	d.Set("be_node_count", int(resp.Cluster.BeModule.Num))
@@ -1217,6 +1231,9 @@ func resourceClusterUpdate(ctx context.Context, d *schema.ResourceData, m interf
 		if d.HasChange(f) && !d.IsNewResource() {
 			return diag.FromErr(fmt.Errorf("the `%s` field is not allowed to be modified", f))
 		}
+	}
+	if diags := checkAvailabilityZoneUpdate(d); diags != nil {
+		return diags
 	}
 
 	c := m.(*client.CelerdataClient)

@@ -23,6 +23,8 @@ resource "celerdatabyoc_elastic_cluster_v2" "elastic_cluster_1" {
   deployment_credential_id = "<deployment_credential_resource_ID>"
   data_credential_id = "<data_credential_resource_ID>"
   network_id = "<network_configuration_resource_ID>"
+  // optional, single-AZ clusters on GCP and Azure only
+  availability_zone = "{<gcp_zone> | 1 | 2 | 3}"
 
   cluster_name = "<cluster_name>"
   coordinator_node_size = "<coordinator_node_instance_type>"
@@ -187,15 +189,19 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
   - If you deploy the cluster on AWS, set this argument to `celerdatabyoc_aws_network.<resource_name>.id` and replace `<resource_name>` with the name of the `celerdatabyoc_aws_network` resource.
   - If you deploy the cluster on Azure, set this argument to `celerdatabyoc_azure_network.<resource_name>.id` and replace `<resource_name>` with the name of the `celerdatabyoc_azure_network` resource.
 
-  ~> In general this argument is not allowed to be modified. The one supported exception (AWS only, `celerdatabyoc_elastic_cluster_v2` only — not `celerdatabyoc_elastic_cluster` and not `celerdatabyoc_classic_cluster`) is converting an already-deployed single-AZ cluster to Multi-AZ, by pointing `network_id` at a different `celerdatabyoc_aws_network` resource. Every other kind of `network_id` change (multi-AZ to single-AZ, multi-AZ to a different multi-AZ network, or repointing between two single-AZ networks) is still rejected.
+  ~> In general this argument is not allowed to be modified. The one supported exception (AWS and GCP only, `celerdatabyoc_elastic_cluster_v2` only — not `celerdatabyoc_elastic_cluster` and not `celerdatabyoc_classic_cluster`) is converting an already-deployed single-AZ cluster to Multi-AZ, by pointing `network_id` at a different `celerdatabyoc_aws_network` or `celerdatabyoc_gcp_network` resource. Every other kind of `network_id` change (multi-AZ to single-AZ, multi-AZ to a different multi-AZ network, or repointing between two single-AZ networks) is still rejected.
 
-    To convert a single-AZ cluster, create a new `celerdatabyoc_aws_network` resource that:
+    To convert a single-AZ cluster on AWS, create a new `celerdatabyoc_aws_network` resource that:
     - Uses `subnet_ids` (not `subnet_id`) with exactly 3 subnets, spanning 3 distinct availability zones.
     - Includes the original network's `subnet_id` among those 3 subnets, **and** sets its own top-level `subnet_id` to that exact same value (the two must be equal, not merely overlapping — see [`celerdatabyoc_aws_network`](../resources/aws_network.md)).
     - Uses the same `security_group_id` as the original network.
     - Is in the same `region` (and therefore the same cloud/account) as the cluster.
 
-    Then change `network_id` to that new resource's ID. Before applying, scale `coordinator_node_count` to at least `3` — the conversion needs one coordinator per AZ and is rejected otherwise. The conversion is a zero-cost, cluster-level operation: it rebinds the cluster's network and redistributes FE/coordinator nodes across the 3 AZs. It does **not** touch any warehouse's `distribution_policy` — a converted cluster is left with `multi_az = true` at the network level while warehouses keep whatever policy they already had (including empty/`specify_az`, which is a valid combination after conversion). Adopt `multi_az` distribution policy for a warehouse separately, as a follow-up change, if you want it.
+    To convert a single-AZ cluster on GCP, create a new [`celerdatabyoc_gcp_network`](../resources/gcp_network.md) resource that:
+    - Sets `zones` to exactly 3 zones, including the zone the cluster runs in (see [`availability_zone`](#availability-zone)).
+    - Uses the same `subnet`, `network_tag`, and `region` as the original network.
+
+    Then change `network_id` to that new resource's ID. If the cluster sets `availability_zone`, remove that line in the same change; `terraform plan` rejects the conversion otherwise. Before applying, scale `coordinator_node_count` to at least `3` — the conversion needs one coordinator per AZ and is rejected otherwise. The conversion is a zero-cost, cluster-level operation: it rebinds the cluster's network and redistributes FE/coordinator nodes across the 3 AZs. It does **not** touch any warehouse's `distribution_policy` — a converted cluster is left with `multi_az = true` at the network level while warehouses keep whatever policy they already had (including empty/`specify_az`, which is a valid combination after conversion). Adopt `multi_az` distribution policy for a warehouse separately, as a follow-up change, if you want it.
 
     If the conversion fails partway through apply (e.g. the wait for the cluster to return to `Running` times out), `network_id` in Terraform state is left unresolved until the next `Read`, which re-syncs it from the backend's actual value — so state self-heals on the next `plan`/`apply`, and a retried `apply` is safe to run again.
 
@@ -250,6 +256,8 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
 - `region`: (Not allowed to modify) The ID of the cloud provider region to which the network hosting the cluster belongs. See [Supported cloud platforms and regions](https://docs.celerdata.com/BYOC/docs/get_started/cloud_platforms_and_regions/).
 
 **Optional:**
+
+- `availability_zone`: (Available only for single-AZ clusters on GCP and Azure; cannot be changed after the cluster is created) The availability zone in which the cluster is deployed, for example `us-central1-a` on GCP, or `1`, `2`, or `3` on Azure. If omitted, CelerData chooses the zone, and the attribute reports the zone the cluster runs in. See [Availability zone](#availability-zone).
 
 - `coordinator_node_count`: The number of coordinator nodes in the cluster. Valid values: `1`, `3`, `5`, and `6` through `11`. Default value: `1`. Coordinator nodes beyond 5 are deployed as observer nodes. If you want to enable Multi-AZ Deployment (supported on AWS and GCP), you must deploy at least 3 Coordinator Nodes, that is, `coordinator_node_count` must be greater or equal to `3`.
 
@@ -355,6 +363,25 @@ The `celerdatabyoc_elastic_cluster_v2` resource contains the following required 
     - `enable`: (Required) Whether to enable this scheduling policy. When specified as true, the system will perform cluster scheduling according to this policy.
 
 - `disable_public_access`: (Optional, default: false) If your network credential has VPC endpoint, you can disable public access to the Cluster console to ensure that all users access it via PrivateLink, securing the traffic instead of using the public internet. This approach protects all traffic between clients and the Cluster console, and is the recommended approach. Alternatively, you can enable public access if you prefer easier access to the Cluster console without additional network configuration.     
+
+## Availability zone
+
+Set `availability_zone` when you create a single-AZ cluster on GCP or Azure to choose the zone it is deployed in. All nodes of the cluster are created in that zone, including the nodes of warehouses you add later.
+
+```terraform
+resource "celerdatabyoc_elastic_cluster_v2" "demo" {
+  # ... other arguments omitted ...
+  csp               = "gcp"
+  network_id        = celerdatabyoc_gcp_network.demo.id
+  availability_zone = "us-central1-a"
+}
+```
+
+- **It requires a CelerData Cloud BYOC backend that supports this argument.** An older backend ignores it and chooses the zone itself. In that case `terraform apply` shows a warning after the cluster is created, the cluster is kept in the state, and later plans fail until you remove the argument.
+- **AWS**: This argument is not supported. The cluster is deployed in the availability zone of the subnet that you set as `subnet_id` in the [`celerdatabyoc_aws_network`](../resources/aws_network.md) resource.
+- **Multi-AZ networks**: This argument is not supported. Use the `distribution_policy`, `specify_az`, and `specified_azs` arguments of each warehouse instead. To convert a cluster to Multi-AZ, remove `availability_zone` in the same change as `network_id`; the attribute is empty afterwards.
+- **Existing clusters**: The zone of a cluster cannot be changed. Setting a different zone makes `terraform plan` fail; it never replaces the cluster. Removing the argument changes nothing, and the cluster stays in its zone.
+- **Clusters created without this argument**: The attribute reports the zone that holds most of the coordinator nodes, and this can change when nodes are replaced. This causes no diff while the argument is omitted. Filling in the current zone is accepted, but does **not** pin the cluster to it: new nodes are still placed as before, and if the reported zone changes later, `terraform plan` fails until you remove the argument. Leave it out for such clusters.
 
 ## Scheduled scaling policy
 

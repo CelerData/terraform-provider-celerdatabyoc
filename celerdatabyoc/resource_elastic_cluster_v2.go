@@ -490,6 +490,7 @@ func resourceElasticClusterV2() *schema.Resource {
 				Type:     schema.TypeString,
 				Required: true,
 			},
+			availabilityZoneKey: availabilityZoneSchema(),
 			"expected_cluster_state": {
 				Type:         schema.TypeString,
 				Optional:     true,
@@ -838,11 +839,13 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 	netIDChanged := d.HasChange("network_id") && !isNewResource
 	newNetID := d.Get("network_id").(string)
 	newNetIDKnown := d.NewValueKnown("network_id")
+	var targetNet *network.Network
 	if len(newNetID) > 0 && newNetIDKnown {
 		netResp, err := networkAPI.GetNetwork(ctx, newNetID)
 		if err != nil {
 			return err
 		}
+		targetNet = netResp.Network
 
 		disablePublicAccess := d.Get("disable_public_access").(bool)
 		if disablePublicAccess && len(netResp.Network.VpcEndpointId) == 0 {
@@ -937,6 +940,10 @@ func customizeEl2Diff(ctx context.Context, d *schema.ResourceDiff, m interface{}
 		if coordinatorNodeCount < 3 {
 			return errors.New("multi-AZ conversion requires at least 3 coordinators; scale coordinator_node_count to 3 first")
 		}
+	}
+
+	if err := customizeAvailabilityZoneDiff(d, targetNet); err != nil {
+		return err
 	}
 
 	oldDwRaw, _ := d.GetChange("default_warehouse")
@@ -1381,6 +1388,12 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 		return diag.FromErr(errors.New("in multi-AZ deployment mode, the number of coordinator nodes should be greater than or equal to 3"))
 	}
 
+	requestedAZ, _ := configuredAvailabilityZone(d.GetRawConfig())
+	if err := (availabilityZoneUse{az: requestedAZ, csp: clusterConf.Csp, multiAZ: netResp.Network.MultiAz, newCluster: true}).check(); err != nil {
+		return diag.FromErr(err)
+	}
+	clusterConf.AvailabilityZone = requestedAZ
+
 	if v, ok := d.GetOk("resource_tags"); ok {
 		rTags := v.(map[string]interface{})
 		tags := make([]*cluster.Kv, 0, len(rTags))
@@ -1746,7 +1759,8 @@ func resourceElasticClusterV2Create(ctx context.Context, d *schema.ResourceData,
 			return append(diags, warningDiag...)
 		}
 	}
-	return append(diags, resourceElasticClusterV2Read(ctx, d, m)...)
+	diags = append(diags, resourceElasticClusterV2Read(ctx, d, m)...)
+	return append(diags, availabilityZoneMismatch(d, requestedAZ)...)
 }
 
 func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m interface{}) diag.Diagnostics {
@@ -1895,6 +1909,7 @@ func resourceElasticClusterV2Read(ctx context.Context, d *schema.ResourceData, m
 	d.Set("cluster_name", resp.Cluster.ClusterName)
 	d.Set("data_credential_id", resp.Cluster.DataCredID)
 	d.Set("network_id", resp.Cluster.NetIfaceID)
+	d.Set(availabilityZoneKey, resp.Cluster.AvailabilityZone)
 	d.Set("deployment_credential_id", resp.Cluster.DeployCredID)
 	d.Set("coordinator_node_size", resp.Cluster.FeModule.InstanceType)
 	d.Set("coordinator_node_count", int(resp.Cluster.FeModule.Num))
@@ -2243,6 +2258,9 @@ func resourceElasticClusterV2Update(ctx context.Context, d *schema.ResourceData,
 	// single-AZ cluster to multi-AZ. The directed guard (single-AZ -> multi-AZ only;
 	// every other direction stays a hard error) is enforced below, together with the
 	// conversion itself, right before netResp is fetched for the warehouse handlers.
+	if diags := checkAvailabilityZoneUpdate(d); diags != nil {
+		return diags
+	}
 
 	c := m.(*client.CelerdataClient)
 
